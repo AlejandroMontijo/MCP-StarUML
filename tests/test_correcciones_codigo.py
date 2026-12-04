@@ -208,6 +208,22 @@ def _con_accesores_del_modelo(path):
     doc.save(backup=False)
 
 
+def hallazgos_de_metodos(cmp):
+    """{clase: (faltan, [(firma del modelo, firma del codigo)])} de las clases con algo en sus metodos."""
+    res = {}
+    for clase, d in cmp['detalles_por_clase'].items():
+        mt = d['metodos']
+        if mt['faltan_en_codigo'] or mt['discrepancias_firma']:
+            res[clase] = (mt['faltan_en_codigo'], [(x['firma_uml'], x['firma_codigo']) for x in mt['discrepancias_firma']])
+    return res
+
+
+# El modelo de _con_accesores_del_modelo se contradice a proposito: getNombre() no dice que regresa (es void) y el
+# generador lo saca del campo (String), y los dos aplicar(int, int) no pueden estar juntos en el codigo (el generador
+# deja el primero). La comparacion revisa firmas, asi que lo dice; nada mas puede salir.
+HALLAZGOS_ACCESORES = {'Pedido': (['aplicar(a: int, b: int): double'], [])}
+
+
 def test_java_no_repite_los_get_set_del_modelo_y_compila(dominio, tmp_path):
     _con_accesores_del_modelo(dominio)
     out = str(tmp_path / 'java')
@@ -220,7 +236,9 @@ def test_java_no_repite_los_get_set_del_modelo_y_compila(dominio, tmp_path):
     compilado = compilar_java(out)
     assert compilado is None or compilado[0], compilado[1]
     cmp = ok(tool('staruml_comparar_codigo', archivo=dominio, diagrama='cu_1', ruta_codigo=out, lenguaje='java'))
-    assert cmp['porcentaje_sincronizacion'] == 100.0, cmp['detalles_por_clase']
+    assert hallazgos_de_metodos(cmp) == dict(HALLAZGOS_ACCESORES, Cliente=([], [('getNombre(): void', 'getNombre(): String')]))
+    assert all(not d['atributos']['discrepancias_tipo'] and not d['atributos']['faltan_en_codigo']
+               for d in cmp['detalles_por_clase'].values())
 
 
 def test_metodo_que_se_llama_como_un_campo_no_choca(dominio, tmp_path):
@@ -232,7 +250,7 @@ def test_metodo_que_se_llama_como_un_campo_no_choca(dominio, tmp_path):
         texto = open(os.path.join(out, next(f for f in r['archivos'] if f.split('.')[0] == 'Cliente')), encoding='utf-8').read()
         assert esperado in texto, (lenguaje, texto)
         cmp = ok(tool('staruml_comparar_codigo', archivo=dominio, diagrama='cu_1', ruta_codigo=out, lenguaje=lenguaje))
-        assert cmp['porcentaje_sincronizacion'] == 100.0, (lenguaje, cmp['detalles_por_clase'])
+        assert hallazgos_de_metodos(cmp) == HALLAZGOS_ACCESORES, lenguaje
 
 
 # --- comparacion ---

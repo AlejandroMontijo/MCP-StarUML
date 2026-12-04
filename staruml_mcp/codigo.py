@@ -242,6 +242,18 @@ def _tipo_uml(doc, t) -> str:
     return t if isinstance(t, str) else ''
 
 
+def _operacion_constructor(doc, op, clase: str, retorno: str) -> bool:
+    """Una operacion del modelo es constructor si lleva el estereotipo «create» (o «constructor»), si se llama __init__
+    o si se llama como su clase y no regresa otra cosa (void o la clase misma)."""
+    st = op.get('stereotype')
+    st = (doc.ids.get(st.get('$ref')) or {}).get('name', '') if isinstance(st, dict) else (st or '')
+    if isinstance(st, str) and st.strip().lower() in ('create', 'constructor'):
+        return True
+    nombre = op.get('name', '')
+    return nombre == '__init__' or (_clave_exacta(nombre) == _clave_exacta(clase) and bool(nombre)
+                                    and retorno in ('void', _normalizar_tipo(clase)))
+
+
 def extraer_elementos_diagrama(doc, nombre_diagrama: str) -> Dict[str, Any]:
     """Extrae clases, atributos, metodos, asociaciones y mensajes de un diagrama."""
     dg = doc.diagram(nombre_diagrama)
@@ -270,12 +282,15 @@ def extraer_elementos_diagrama(doc, nombre_diagrama: str) -> Dict[str, Any]:
                 params, ret, ret_gen = [], 'void', 'void'
                 for p in op.get('parameters', []):
                     t = _tipo_uml(doc, p.get('type'))
+                    if t and _es_coleccion_mult(p.get('multiplicity', '')) and not _es_coleccion_tipo(t):
+                        t = f'List<{t}>'
                     if p.get('direction') == 'return':
                         ret, ret_gen = _normalizar_tipo(t), _normalizar_tipo(t, True)
                     else:
                         params.append({'nombre': p.get('name', ''), 'tipo': _normalizar_tipo(t), 'tipo_gen': _normalizar_tipo(t, True)})
                 metodos.append({'nombre': op.get('name', ''), 'retorno': ret, 'retorno_gen': ret_gen, 'parametros': params,
-                                'visibilidad': op.get('visibility', 'public')})
+                                'visibilidad': op.get('visibility', 'public'),
+                                'es_constructor': _operacion_constructor(doc, op, el.get('name', ''), ret)})
             clases[el.get('name', '')] = {
                 'id': el['_id'], 'nombre': el.get('name', ''), 'tipo': el['_type'], 'estereotipo': doc.kind(el),
                 'documentacion': el.get('documentation', ''), 'atributos': attrs, 'metodos': metodos,
@@ -614,7 +629,8 @@ def _llamadas_c(cuerpo: str):
 
 
 def _miembros_jc(cuerpo: str, nombre: str, lang: str, tipo_decl: str):
-    atributos, metodos, literales = [], [], []
+    """(atributos, metodos, literales, constructores) del primer nivel de una clase de Java o C#."""
+    atributos, metodos, literales, constructores = [], [], [], []
     decls = _declaraciones(_nivel_uno(cuerpo))
     if tipo_decl == 'enum':
         if decls:
@@ -637,9 +653,12 @@ def _miembros_jc(cuerpo: str, nombre: str, lang: str, tipo_decl: str):
             if nom in _NO_METODOS or nom == 'this':
                 continue
             if not ret:
-                if nom != nombre:
-                    continue  # llamada suelta o algo que no es declaracion
-                continue  # constructor: no es un metodo del modelo
+                if nom == nombre and 'static' not in mods:  # constructor (el static de C# no se llama)
+                    # los parametros van hasta su parentesis: lo que sigue (: this(...), : base(...)) no cuenta
+                    k = _cerrar_par(izq, m.start(3) - 1)
+                    constructores.append({'nombre': nom, 'parametros': _params_jc(izq[m.start(3):k]),
+                                          'visibilidad': _visibilidad(mods, 'private' if lang == 'csharp' else 'package')})
+                continue  # llamada suelta o algo que no es declaracion
             abstracto = 'abstract' in mods or (tipo_decl == 'interface' and term == ';' and not {'default', 'static'} & set(mods))
             parametros = _params_jc(m.group(3))
             if 'partial' in mods and any((x['nombre'], len(x['parametros'])) == (nom, len(parametros)) for x in metodos):
@@ -665,15 +684,16 @@ def _miembros_jc(cuerpo: str, nombre: str, lang: str, tipo_decl: str):
             atributos.append({'nombre': n, 'tipo': _normalizar_tipo(tipo), 'tipo_original': tipo,
                               'visibilidad': _visibilidad(mods, 'private' if lang == 'csharp' else 'package'),
                               'estatico': 'static' in mods or 'const' in mods, 'final': bool({'final', 'readonly', 'const'} & set(mods))})
-    return atributos, metodos, literales
+    return atributos, metodos, literales, constructores
 
 
 def _miembros_ts(cuerpo: str, tipo_decl: str):
-    atributos, metodos, literales, vistos = [], [], [], set()
+    """(atributos, metodos, literales, constructores) del primer nivel de una clase de TypeScript o JavaScript."""
+    atributos, metodos, literales, constructores, vistos = [], [], [], [], set()
     decls = _declaraciones(_nivel_uno(cuerpo), por_linea=True)
     if tipo_decl == 'enum':
         texto = ' '.join(u for u, _ in decls)
-        return [], [], [re.match(r'[\w$]+', x).group(0) for x in _dividir(texto, ',') if re.match(r'[\w$]+', x)]
+        return [], [], [re.match(r'[\w$]+', x).group(0) for x in _dividir(texto, ',') if re.match(r'[\w$]+', x)], []
 
     def agregar_attr(nombre, tipo, vis, opcional=False, original=None):
         if nombre not in vistos:
@@ -688,8 +708,10 @@ def _miembros_ts(cuerpo: str, tipo_decl: str):
             continue
         m = re.match(r'constructor\s*\((.*)\)$', u, re.S)
         if m:
-            for p in _params_ts(m.group(1))[1]:
+            parametros, props = _params_ts(m.group(1))
+            for p in props:
                 agregar_attr(p['nombre'], p['tipo'], p['visibilidad'], p['opcional'], p['tipo_original'])
+            constructores.append({'nombre': 'constructor', 'parametros': parametros, 'visibilidad': vis})
             continue
         m = re.match(r'([#\w$]+)\s*[?!]?\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\(([^()]*(?:\([^()]*\))*[^()]*)\)|([\w$]+))\s*(?::\s*[^=]+)?=>', u)
         if m:  # funcion flecha asignada a una propiedad: se toma como metodo
@@ -709,7 +731,7 @@ def _miembros_ts(cuerpo: str, tipo_decl: str):
         m = re.match(r'([#\w$]+)\s*([?!])?\s*(?::\s*([^=]+?))?\s*(?:=\s*(.*))?$', u, re.S)
         if m and m.group(1) not in _NO_METODOS:  # nombre?: Tipo es opcional (0..1)
             agregar_attr(m.group(1).lstrip('#'), m.group(3) or _tipo_de_valor(m.group(4)), vis, m.group(2) == '?')
-    return atributos, metodos, literales
+    return atributos, metodos, literales, constructores
 
 
 def _espacios(limpio: str, lang: str):
@@ -852,21 +874,25 @@ def _parse_c(code: str, ruta: str, lang: str) -> Dict[str, Any]:
         modificadores = re.split(r'[;{}]', previo)[-1]
         abstracta = tipo_decl == 'class' and bool(re.search(r'\babstract\b', modificadores))
         if lang == 'typescript':
-            atributos, metodos, literales = _miembros_ts(cuerpo, tipo_decl)
+            atributos, metodos, literales, constructores = _miembros_ts(cuerpo, tipo_decl)
             if tipo_decl == 'class':  # JavaScript: los campos se crean en el constructor con this.x = ...
                 vistos = {a['nombre'] for a in atributos}
                 atributos += [a for a in _campos_this(cuerpo) if a['nombre'] not in vistos]
         else:
-            atributos, metodos, literales = _miembros_jc(cuerpo, nombre, lang, tipo_decl)
-        if componentes:  # record: sus componentes son atributos
+            atributos, metodos, literales, constructores = _miembros_jc(cuerpo, nombre, lang, tipo_decl)
+        if componentes:  # record: sus componentes son atributos y los parametros de su constructor
             atributos = [{'nombre': p['nombre'], 'tipo': p['tipo'], 'tipo_original': p['tipo_original'], 'visibilidad': 'public'}
                          for p in _params_jc(componentes)] + atributos
+            canonico = _params_jc(componentes)
+            if not any(len(c['parametros']) == len(canonico) and all(a['tipo'] == b['tipo'] for a, b in zip(c['parametros'], canonico))
+                       for c in constructores):
+                constructores.insert(0, {'nombre': nombre, 'parametros': canonico, 'visibilidad': 'public'})
         info = {'nombre': nombre, 'paquete': _espacio_en(espacios, m.start()), 'externa': externa, 'tipo_decl': tipo_decl,
                 'archivo': ruta, 'lenguaje': lang, 'abstracta': abstracta,
                 'parcial': lang == 'csharp' and bool(re.search(r'\bpartial\b', modificadores)),
                 'anotaciones': anotaciones, 'superclases': superclases, 'interfaces': interfaces,
                 'bases_calificadas': calificadas, 'atributos': atributos, 'metodos': metodos, 'literales': literales,
-                'llamadas': _llamadas_c(cuerpo), 'imports': list(imports)}
+                'constructores': constructores, 'llamadas': _llamadas_c(cuerpo), 'imports': list(imports)}
         # la clave lleva el namespace: en C# un archivo puede tener varios con clases que se llaman igual
         _agregar_clase(clases, f'{info["paquete"]}.{clave}' if info['paquete'] else clave, info)
     return clases
@@ -878,6 +904,9 @@ def _juntar_partes(previa: Dict[str, Any], info: Dict[str, Any]) -> None:
     previa['atributos'] += [a for a in info['atributos'] if a['nombre'] not in nombres]
     firmas = {(m['nombre'], len(m.get('parametros', []))) for m in previa['metodos']}
     previa['metodos'] += [m for m in info['metodos'] if (m['nombre'], len(m.get('parametros', []))) not in firmas]
+    firmas = {tuple(p['tipo'] for p in c['parametros']) for c in previa.get('constructores', [])}
+    previa['constructores'] = previa.get('constructores', []) + [
+        c for c in info.get('constructores', []) if tuple(p['tipo'] for p in c['parametros']) not in firmas]
     previa['llamadas'] += info.get('llamadas', [])
     for k in ('superclases', 'interfaces', 'anotaciones', 'imports'):
         previa[k] = previa.get(k, []) + [x for x in info.get(k, []) if x not in previa.get(k, [])]
@@ -1004,11 +1033,16 @@ def _parse_kotlin(code: str, ruta: str) -> Dict[str, Any]:
         cab = limpio[m.end():fin].strip()
         if cab.startswith('<'):
             cab = cab[_cerrar_par(cab, 0, '<', '>') + 1:].strip()
-        cab = re.sub(r'^(?:@\w+(?:\([^()]*\))?\s*)*(?:(?:private|protected|internal|public)\s+)?constructor\b\s*', '', cab)
-        props = []
+        mc = re.match(r'(?:@\w+(?:\([^()]*\))?\s*)*(?:(private|protected|internal|public)\s+)?constructor\b\s*', cab)
+        vis_primario = (mc.group(1) if mc else None) or 'public'
+        cab = cab[mc.end():] if mc else cab
+        props, constructores = [], []
         if cab.startswith('('):
             k = _cerrar_par(cab, 0)
-            _, props, _ = _params_kt(cab[1:k])
+            primario, props, originales_primario = _params_kt(cab[1:k])
+            if palabra != 'object':
+                constructores.append({'nombre': nombre, 'parametros': primario, 'tipos_originales': originales_primario,
+                                      'visibilidad': vis_primario})
             cab = cab[k + 1:].strip()
         superclases, interfaces = [], []
         if cab.startswith(':'):
@@ -1033,6 +1067,13 @@ def _parse_kotlin(code: str, ruta: str) -> Dict[str, Any]:
             u = _quitar_anotaciones(u)
             mods_m, u = _modificadores(u, _MODIF_KT)
             vis = _visibilidad(mods_m, 'public')
+            mk = re.match(r'constructor\s*\(', u)
+            if mk:  # constructor secundario
+                k = _cerrar_par(u, mk.end() - 1)
+                parametros, _, originales = _params_kt(u[mk.end():k])
+                constructores.append({'nombre': nombre, 'parametros': parametros, 'tipos_originales': originales,
+                                      'visibilidad': vis})
+                continue
             mf = re.match(r'fun\s+(?:<[^()]*?>\s*)?(?:[\w.<>?, ]+\.)?([^\W\d]\w*)\s*\(', u)
             if mf:
                 k = _cerrar_par(u, mf.end() - 1)
@@ -1058,7 +1099,7 @@ def _parse_kotlin(code: str, ruta: str) -> Dict[str, Any]:
         anotaciones += re.findall(r'@(?:\w+:)?([\w.]+)', linea)
         info = {'nombre': nombre, 'paquete': paquete, 'tipo_decl': tipo_decl, 'archivo': ruta, 'lenguaje': 'kotlin',
                 'anotaciones': anotaciones, 'superclases': superclases, 'interfaces': interfaces,
-                'atributos': atributos, 'metodos': metodos, 'literales': literales,
+                'atributos': atributos, 'metodos': metodos, 'literales': literales, 'constructores': constructores,
                 'llamadas': [ll for ll in _llamadas_c(_SIN_DECL_KT.sub(' ', cuerpo)) if ll['metodo'] != 'constructor'],
                 'imports': list(imports)}
         entradas.append((m.start(), fin if con_cuerpo else None, fin_cuerpo, nombre, info))
@@ -1210,7 +1251,20 @@ def _parse_go(code: str, ruta: str) -> Dict[str, Any]:
         clases[nombre] = {'nombre': nombre, 'paquete': paquete, 'tipo_decl': 'interface' if sub == 'interface' else 'class',
                           'archivo': ruta, 'lenguaje': 'go', 'anotaciones': [], 'superclases': superclases,
                           'interfaces': interfaces, 'atributos': atributos, 'metodos': metodos, 'literales': [],
-                          'llamadas': [], 'imports': list(imports)}
+                          'constructores': [], 'llamadas': [], 'imports': list(imports)}
+
+    # Go no tiene constructores: por convencion es la funcion NewX (newX si no se exporta) que regresa X o *X
+    for m in re.finditer(r'\bfunc\s+([Nn]ew([^\W\d]\w*))\s*(?:\[[^\]]*\])?\s*\(', limpio):
+        tipo = next((n for n in clases if n.lower() == m.group(2).lower() and clases[n]['tipo_decl'] == 'class'), None)
+        if prof[m.start()] != 0 or not tipo:
+            continue
+        k = _cerrar_par(limpio, m.end() - 1)
+        llave = limpio.find('{', k)
+        if llave < 0 or not re.search(rf'(?<![\w.]){re.escape(tipo)}\b', limpio[k + 1:llave]):
+            continue
+        originales = {}
+        clases[tipo]['constructores'].append({'nombre': m.group(1), 'parametros': _params_go(limpio[m.end():k], originales),
+                                              'tipos_originales': originales, 'visibilidad': _vis_go(m.group(1))})
 
     # metodos con receptor: func (c *Cliente) Total(...) float64 { ... }
     for m in re.finditer(r'\bfunc\s*\(\s*(?:([^\W\d]\w*)\s+)?\*?\s*([^\W\d]\w*)(?:\[[^\]]*\])?\s*\)\s*([^\W\d]\w*)\s*(?:\[[^\]]*\])?\s*\(', limpio):
@@ -1339,7 +1393,7 @@ def _parse_python(code: str, ruta: str) -> Dict[str, Any]:
     def leer_clase(nodo, externa):
         bases = [b for b in (_nombre_ast(x) for x in nodo.bases) if b and b != 'object']
         es_enum = any(b in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in bases)
-        atributos, metodos, llamadas, literales, vistos, anidadas = [], [], [], [], set(), []
+        atributos, metodos, llamadas, literales, vistos, anidadas, constructores = [], [], [], [], set(), [], []
 
         def agregar_attr(nombre, tipo):
             if nombre not in vistos:
@@ -1365,7 +1419,11 @@ def _parse_python(code: str, ruta: str) -> Dict[str, Any]:
                 if args and 'staticmethod' not in decoradores and args[0].arg in ('self', 'cls'):
                     args = args[1:]
                 anot = {a.arg: _texto_ast(a.annotation) for a in args}
-                if not item.name.startswith('__'):
+                if item.name == '__init__':
+                    constructores.append({'nombre': '__init__', 'parametros': [{'nombre': a.arg, 'tipo': _normalizar_tipo(anot[a.arg])}
+                                                                              for a in args],
+                                          'tipos_originales': {k: v for k, v in anot.items() if v}, 'visibilidad': 'public'})
+                elif not item.name.startswith('__'):
                     metodos.append({'nombre': item.name, 'retorno': _normalizar_tipo(_texto_ast(item.returns) or 'None'),
                                     'retorno_original': _texto_ast(item.returns),
                                     'parametros': [{'nombre': a.arg, 'tipo': _normalizar_tipo(anot[a.arg])} for a in args],
@@ -1388,7 +1446,7 @@ def _parse_python(code: str, ruta: str) -> Dict[str, Any]:
         info = {'nombre': nodo.name, 'paquete': '', 'externa': externa, 'tipo_decl': 'enum' if es_enum else 'class',
                 'archivo': ruta, 'lenguaje': 'python', 'anotaciones': [_nombre_ast(d) for d in nodo.decorator_list],
                 'superclases': bases, 'interfaces': [], 'atributos': atributos, 'metodos': metodos,
-                'literales': literales, 'llamadas': llamadas, 'imports': list(imports),
+                'literales': literales, 'constructores': constructores, 'llamadas': llamadas, 'imports': list(imports),
                 'bases_calificadas': {t.split('.')[-1]: t for t in (_texto_ast(x.value if isinstance(x, ast.Subscript) else x)
                                                                      for x in nodo.bases) if '.' in t}}
         clave = f'{externa}.{nodo.name}' if externa else nodo.name
@@ -1515,6 +1573,162 @@ def _ancestros_codigo(codigo: Dict[str, Any], nombre: str) -> set:
     return vistos
 
 
+def _es_constructor(m: Dict[str, Any], clase: str) -> bool:
+    """Si la operacion del modelo es constructor: lo marca la extraccion; en un dict armado sin esa marca, si se llama
+    como su clase o __init__."""
+    if 'es_constructor' in m:
+        return bool(m['es_constructor'])
+    return m.get('nombre') == '__init__' or (bool(m.get('nombre')) and _clave_exacta(m.get('nombre')) == _clave_exacta(clase))
+
+
+def _tipo_param_codigo(p: Dict[str, Any], metodo: Dict[str, Any]) -> str:
+    """El tipo de un parametro del codigo como esta escrito (vacio si el lector solo da la forma comun)."""
+    return p.get('tipo_original') or (metodo.get('tipos_originales') or {}).get(p.get('nombre')) or ''
+
+
+def _tipos_distintos(comun_uml: str, gen_uml: str, comun_cod: str, original_cod: str, lang: str) -> bool:
+    """Como en los atributos: con el tipo del codigo como esta escrito se compara la forma precisa (int contra long);
+    si el lector solo da la forma comun, la comun. Un tipo que no se sabe (Object: sin anotacion en Python, any en
+    TypeScript) no se compara."""
+    if 'Object' in (comun_uml, comun_cod):
+        return False
+    if original_cod:
+        return _clave_tipo(gen_uml or comun_uml, lang) != _clave_tipo(original_cod, lang)
+    return _clave_tipo(comun_uml, lang) != _clave_tipo(comun_cod, lang)
+
+
+def _retorno_conocido(mc: Dict[str, Any], lang: str) -> bool:
+    """Si el codigo dice que regresa el metodo. En Python y TypeScript un metodo sin anotacion de retorno no lo dice
+    (el lector lo deja en void); una funcion flecha o un cuerpo de expresion de Kotlin quedan en Object."""
+    if mc.get('retorno') in (None, 'Object'):
+        return False
+    return not (lang in ('python', 'typescript') and not mc.get('retorno_original'))
+
+
+def _texto_firma(nombre: str, params, retorno: str = None) -> str:
+    texto = f"{nombre}({', '.join(f'{n}: {t}' if n else t for n, t in params)})"
+    return texto + (f': {retorno}' if retorno is not None else '')
+
+
+def _firma_uml(m: Dict[str, Any], constructor: bool = False) -> str:
+    return _texto_firma(m['nombre'], [(p.get('nombre'), p.get('tipo_gen') or p['tipo']) for p in m.get('parametros', [])],
+                        None if constructor else (m.get('retorno_gen') or m.get('retorno') or 'void'))
+
+
+def _firma_codigo(mc: Dict[str, Any], lang: str, constructor: bool = False) -> str:
+    retorno = None if constructor else ((mc.get('retorno_original') or mc.get('retorno') or 'void')
+                                        if _retorno_conocido(mc, lang) else '?')
+    return _texto_firma(mc['nombre'], [(p.get('nombre'), _tipo_param_codigo(p, mc) or p['tipo'])
+                                       for p in mc.get('parametros', [])], retorno)
+
+
+def _diferencias_firma(mu: Dict[str, Any], mc: Dict[str, Any], lang: str, constructor: bool = False):
+    """[(clase, texto)] de lo que cambia entre la operacion del modelo y la del codigo que se llama igual: cuantos
+    parametros hay, como se llama y de que tipo es cada uno (por posicion) y el retorno. clase es 'cantidad', 'nombre',
+    'tipo' o 'retorno'. Un parametro del modelo sin nombre no se compara por nombre, ni los p0, p1... que el lector de
+    Go les da a los que no tienen nombre."""
+    dif = []
+    pu, pc = mu.get('parametros', []), mc.get('parametros', [])
+    if len(pu) != len(pc):
+        dif.append(('cantidad', f'parametros: {len(pu)} en el diagrama y {len(pc)} en el codigo'))
+    for i, (a, b) in enumerate(zip(pu, pc), 1):
+        nu, nc = a.get('nombre') or '', b.get('nombre') or ''
+        if nu and nc and not (lang == 'go' and nc == f'p{i - 1}') and _normalizar_nombre(nu) != _normalizar_nombre(nc):
+            dif.append(('nombre', f'parametro {i}: {nu} en el diagrama y {nc} en el codigo'))
+        original = _tipo_param_codigo(b, mc)
+        if _tipos_distintos(a['tipo'], a.get('tipo_gen'), b['tipo'], original, lang):
+            dif.append(('tipo', f"parametro {i} ({nu or nc}): {a.get('tipo_gen') or a['tipo']} en el diagrama y "
+                                f"{original or b['tipo']} en el codigo"))
+    if len(pu) > len(pc):
+        dif.append(('cantidad', 'solo en el diagrama: ' + ', '.join(f"{p.get('nombre')}: {p.get('tipo_gen') or p['tipo']}"
+                                                                   for p in pu[len(pc):])))
+    elif len(pc) > len(pu):
+        dif.append(('cantidad', 'solo en el codigo: ' + ', '.join(f"{p.get('nombre')}: {_tipo_param_codigo(p, mc) or p['tipo']}"
+                                                                 for p in pc[len(pu):])))
+    if not constructor and _retorno_conocido(mc, lang):
+        ru = mu.get('retorno') or 'void'
+        if _tipos_distintos(ru, mu.get('retorno_gen'), mc['retorno'], mc.get('retorno_original') or '', lang):
+            dif.append(('retorno', f"retorno: {mu.get('retorno_gen') or ru} en el diagrama y "
+                                   f"{mc.get('retorno_original') or mc['retorno']} en el codigo"))
+    return dif
+
+
+def _emparejar_sobrecargas(us, cs, lang: str, constructor: bool = False, minimo: int = 0):
+    """Empareja las operaciones del modelo (us) con las del codigo (cs) que se llaman igual, por parecido: primero las de
+    firma identica, luego las que solo cambian nombres o retorno, luego las de igual numero de parametros y al final
+    cualquiera (con minimo se para antes). Regresa ({i: j}, {i: diferencias del par}, [j del codigo sin pareja])."""
+    difs = {(i, j): _diferencias_firma(u, c, lang, constructor) for i, u in enumerate(us) for j, c in enumerate(cs)}
+
+    def nivel(d):
+        clases = {k for k, _ in d}
+        return 3 if not d else 2 if not clases & {'cantidad', 'tipo'} else 1 if 'cantidad' not in clases else 0
+    pares, libres_u, libres_c = {}, list(range(len(us))), list(range(len(cs)))
+    for n in (3, 2, 1, 0):
+        if n < minimo:
+            break
+        for i in list(libres_u):
+            j = next((j for j in libres_c if nivel(difs[i, j]) >= n), None)
+            if j is not None:
+                pares[i] = j
+                libres_u.remove(i)
+                libres_c.remove(j)
+    return pares, {i: [t for _, t in difs[i, j]] for i, j in pares.items()}, libres_c
+
+
+def _comparar_operaciones(c_uml: Dict[str, Any], c_cod: Dict[str, Any], nom_uml: str) -> Dict[str, Any]:
+    """Metodos y constructores del modelo contra los del codigo. Por cada nombre se emparejan las sobrecargas; un
+    metodo con pareja se revisa por firma (parametros: cuantos, nombre y tipo; y retorno). Los constructores del modelo
+    (los que se llaman como la clase o llevan «create») se buscan entre los del codigo; una clase sin constructor escrito
+    tiene el implicito sin parametros. Los constructores del codigo que el diagrama no muestra no sobran."""
+    lang = c_cod.get('lenguaje') or ''
+    ops = c_uml.get('metodos', [])
+    resultado = {}  # posicion en el modelo -> (pareja en el codigo o None, diferencias, hay otra con ese nombre)
+    del_codigo = collections.defaultdict(list)
+    for mc in c_cod.get('metodos', []):
+        del_codigo[_normalizar_nombre(mc['nombre'])].append(mc)
+    grupos = collections.defaultdict(list)
+    for pos, m in enumerate(ops):
+        grupos[None if _es_constructor(m, nom_uml) else _normalizar_nombre(m['nombre'])].append(pos)
+    sobran = set()  # id de los metodos del codigo que sobran por ser otra sobrecarga
+    for clave, posiciones in grupos.items():
+        us = [ops[p] for p in posiciones]
+        if clave is None:
+            escritos = c_cod.get('constructores') or []
+            cands = escritos or ([] if c_cod.get('tipo_decl') == 'interface' else
+                                 [{'nombre': c_cod.get('nombre', ''), 'parametros': [], 'implicito': True}])
+            pares, difs, _ = _emparejar_sobrecargas(us, cands, lang, True, 0 if escritos else 3)
+            hay_otra = bool(escritos)
+        else:
+            cands = del_codigo.get(clave, [])
+            pares, difs, libres = _emparejar_sobrecargas(us, cands, lang)
+            sobran.update(id(cands[j]) for j in libres)
+            hay_otra = bool(cands)
+        for i, pos in enumerate(posiciones):
+            resultado[pos] = (cands[pares[i]] if i in pares else None, difs.get(i, []), hay_otra)
+
+    ok, faltan, discrepancias, puntos = [], [], [], 0.0
+    for pos, m in enumerate(ops):
+        mc, dif, hay_otra = resultado[pos]
+        ctor = _es_constructor(m, nom_uml)
+        if mc is None:
+            # si el codigo tiene otra sobrecarga con ese nombre, la que falta se nombra con su firma
+            faltan.append(_firma_uml(m, ctor) if hay_otra else m['nombre'])
+        elif dif:
+            discrepancias.append({'metodo': m['nombre'], **({'constructor': True} if ctor else {}),
+                                  'firma_uml': _firma_uml(m, ctor), 'firma_codigo': _firma_codigo(mc, lang, ctor),
+                                  'diferencias': dif})
+            puntos += 1.5
+        else:
+            ok.append(m['nombre'])
+            puntos += 3
+    nombres_uml = {k for k in grupos if k is not None}
+    sobrantes = [mc['nombre'] if _normalizar_nombre(mc['nombre']) not in nombres_uml else _firma_codigo(mc, lang)
+                 for mc in c_cod.get('metodos', [])
+                 if _normalizar_nombre(mc['nombre']) not in nombres_uml or id(mc) in sobran]
+    return {'coincidentes': ok, 'faltan_en_codigo': faltan, 'sobran_en_codigo': sobrantes,
+            'discrepancias_firma': discrepancias, 'puntos': puntos, 'total': 3.0 * len(ops)}
+
+
 def _comparar_clases_con_codigo(uml: Dict[str, Any], codigo: Dict[str, Any]) -> Dict[str, Any]:
     clases_uml = uml.get('clases', {})
     pares = _emparejar([n for n, c in clases_uml.items() if c.get('tipo') != 'UMLActor'], list(codigo))
@@ -1560,16 +1774,9 @@ def _comparar_clases_con_codigo(uml: Dict[str, Any], codigo: Dict[str, Any]) -> 
                 attrs_ok.append(a['nombre'])
                 exitos += 3
 
-        mets_cod = {_normalizar_nombre(m['nombre']) for m in c_cod.get('metodos', [])}
-        mets_ok, mets_faltan = [], []
-        for m in c_uml.get('metodos', []):
-            total += 3
-            if _normalizar_nombre(m['nombre']) in mets_cod:
-                mets_ok.append(m['nombre'])
-                exitos += 3
-            else:
-                mets_faltan.append(m['nombre'])
-        mets_uml = {_normalizar_nombre(m['nombre']) for m in c_uml.get('metodos', [])}
+        metodos = _comparar_operaciones(c_uml, c_cod, nom_uml)
+        total += metodos.pop('total')
+        exitos += metodos.pop('puntos')
 
         verificadas, faltan_asoc, mult_mal, usados_asoc = [], [], [], set()
         # primero las que se exigen. Las que van a una clase que no esta en el diagrama no se exigen (el codigo generado
@@ -1621,8 +1828,7 @@ def _comparar_clases_con_codigo(uml: Dict[str, Any], codigo: Dict[str, Any]) -> 
             'atributos': {'coincidentes': attrs_ok, 'faltan_en_codigo': attrs_faltan,
                           'sobran_en_codigo': [a['nombre'] for k, a in attrs_cod.items() if k not in usados and k not in usados_asoc],
                           'discrepancias_tipo': attrs_tipo},
-            'metodos': {'coincidentes': mets_ok, 'faltan_en_codigo': mets_faltan,
-                        'sobran_en_codigo': [m['nombre'] for m in c_cod.get('metodos', []) if _normalizar_nombre(m['nombre']) not in mets_uml]},
+            'metodos': metodos,
             'asociaciones': {'verificadas_en_codigo': verificadas, 'faltantes_en_codigo': faltan_asoc,
                              'multiplicidad_incorrecta': mult_mal},
             'herencia': {'coincidentes': her_ok, 'faltan_en_codigo': her_falta, 'sobran_en_codigo': her_sobra}}
@@ -1677,7 +1883,8 @@ def _comparar_secuencia_con_codigo(uml: Dict[str, Any], codigo: Dict[str, Any]) 
         aplicables += 1
         metodo = _normalizar_nombre(_nombre_metodo(nom))
         par = par_de(a)
-        existe = bool(par) and metodo in {_normalizar_nombre(x['nombre']) for x in par[1].get('metodos', [])}
+        existe = bool(par) and (metodo in {_normalizar_nombre(x['nombre']) for x in par[1].get('metodos', [])}
+                                or (metodo == _normalizar_nombre(par[1].get('nombre', '')) and par[1].get('tipo_decl') != 'interface'))
         info.update({'aplica': True, 'metodo_implementado_en_destino': existe})
         if not par:
             info['nota'] = f'Clase receptora "{a}" no encontrada en codigo'
@@ -1853,9 +2060,15 @@ def _comentario_doc(texto: str, prefijo: str = ' * ') -> List[str]:
     return [prefijo + l for l in (texto or '').replace('*/', '* /').splitlines()]
 
 
+def _constructores_de(c):
+    """Las operaciones del modelo que son constructores de la clase (se generan como constructores, no como metodos)."""
+    return [m for m in c.get('metodos', []) if _es_constructor(m, c['nombre'])]
+
+
 def _metodos_con_interfaces(c, todas):
-    """Metodos propios mas los de las interfaces que implementa (para que el esqueleto compile)."""
-    metodos, nombres = list(c.get('metodos', [])), {m['nombre'] for m in c.get('metodos', [])}
+    """Metodos propios (sin los constructores) mas los de las interfaces que implementa (para que el esqueleto compile)."""
+    propios = [m for m in c.get('metodos', []) if not _es_constructor(m, c['nombre'])]
+    metodos, nombres = list(propios), {m['nombre'] for m in propios}
     for i in c.get('interfaces', []):
         for m in todas.get(i, {}).get('metodos', []):
             if m['nombre'] not in nombres:
@@ -1943,7 +2156,16 @@ def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete
         for n, t in asocs:
             jt = _tipo_java(t)
             lineas.append(f'    private {jt} {n}' + (' = new ArrayList<>();' if jt.startswith('List<') else ';'))
-        lineas += ['', f'    public {nom}() {{}}', '']
+        lineas.append('')
+        # los constructores del modelo con su visibilidad (un Singleton queda con el suyo privado); si no hay, uno vacio
+        vis_java = {'private': 'private ', 'protected': 'protected ', 'package': ''}
+        constructores, vistas = [], set()
+        for m in _constructores_de(c):
+            params = _params_unicos(m, 'java')
+            if firma(params) not in vistas:
+                vistas.add(firma(params))
+                constructores.append(f"    {vis_java.get(m.get('visibilidad'), 'public ')}{nom}({con_params(params)}) {{}}")
+        lineas += (constructores or [f'    public {nom}() {{}}']) + ['']
         accesores = set()
         for n, t in campos + asocs:
             cap = n[0].upper() + n[1:]
@@ -2010,6 +2232,10 @@ def _generar_clase_python(c: Dict[str, Any], todas: Dict[str, Any] = None) -> st
             else:
                 cuerpo.append(f'    {n}: Optional[{_tipo_python(t)}] = None')
     metodos = c.get('metodos', []) if es_interfaz else _metodos_con_interfaces(c, todas)
+    con_params = [m for m in ([] if es_interfaz else _constructores_de(c)) if m.get('parametros')]
+    if con_params:  # sin parametros basta el __init__ que arma la dataclass
+        firma = ''.join(f', {p}: {_tipo_python(t)}' for p, t in _params_unicos(con_params[0], 'python'))
+        cuerpo += ['', f'    def __init__(self{firma}) -> None:', '        pass']
     for n, m, params in _metodos_unicos(metodos, 'python', lambda x: _identificador(x, 'camel', 'python'), campos=campos):
         cuerpo += [''] + (['    @abstractmethod'] if es_interfaz else [])
         firma = ''.join(f', {p}: {_tipo_python(t)}' for p, t in params)
@@ -2025,6 +2251,8 @@ def _generar_clase_typescript(c: Dict[str, Any], todas: Dict[str, Any] = None) -
     tipos = [_tg(a) for a in c.get('atributos', [])] + [t for _, t in _campos_asociacion(c, 'typescript', todas)]
     for m in _metodos_con_interfaces(c, todas):
         tipos += [_tg(m, 'retorno')] + [_tg(p) for p in m.get('parametros', [])]
+    for m in _constructores_de(c):
+        tipos += [_tg(p) for p in m.get('parametros', [])]
     supers = [s for s in c.get('superclases', []) if s in todas]
     ifaces = [i for i in c.get('interfaces', []) if i in todas]
     usadas = set()
@@ -2069,8 +2297,19 @@ def _generar_clase_typescript(c: Dict[str, Any], todas: Dict[str, Any] = None) -
     asocs = _campos_asociacion(c, 'typescript', todas)
     for n, t in asocs:
         lineas.append(f'  public {n}: {_tipo_ts(t)} = [];' if t.startswith('List<') else f'  public {n}?: {_tipo_ts(t)};')
-    lineas += ['', f'  constructor(init?: Partial<{nom}>) {{'] + (['    super();'] if supers else []) + \
-              ['    Object.assign(this, init);', '  }']
+    constructores = _constructores_de(c)
+    if not constructores:
+        lineas += ['', f'  constructor(init?: Partial<{nom}>) {{'] + (['    super();'] if supers else []) + \
+                  ['    Object.assign(this, init);', '  }']
+    else:
+        vis = {'private': 'private ', 'protected': 'protected '}.get(constructores[0].get('visibilidad'), '')
+        firmas = list(dict.fromkeys(con_params(_params_unicos(m, 'typescript')) for m in constructores))
+        lineas.append('')
+        if len(firmas) == 1:
+            lineas.append(f'  {vis}constructor({firmas[0]}) {{')
+        else:
+            lineas += [f'  {vis}constructor({f});' for f in firmas] + [f'  {vis}constructor(...args: any[]) {{']
+        lineas += (['    super();'] if supers else []) + ['  }']
     ocupados = {x for x, _ in campos} | {x for x, _ in asocs}
     for n, m, params in _metodos_unicos(_metodos_con_interfaces(c, todas), 'typescript', nombre_metodo, campos=ocupados):
         lineas += ['', f"  public {n}({con_params(params)}): {_tipo_ts(_tg(m, 'retorno'))} {{",
@@ -2123,6 +2362,13 @@ def _generar_clase_csharp(c: Dict[str, Any], todas: Dict[str, Any] = None, espac
             ct, n = _tipo_cs(t), miembro(n)
             props.add(n)
             cuerpo.append(f'    public {ct} {n} {{ get; set; }}' + (f' = new {ct}();' if ct.startswith('List<') else ''))
+        vistas = set()
+        for m in _constructores_de(c):
+            params = _params_unicos(m, 'csharp')
+            if firma(params) not in vistas:
+                vistas.add(firma(params))
+                vis = {'private': 'private', 'protected': 'protected', 'package': 'internal'}.get(m.get('visibilidad'), 'public')
+                cuerpo += ['', f'    {vis} {nom}({con_params(params)})', '    {', '    }']
         for n, m, params in _metodos_unicos(_metodos_con_interfaces(c, todas), 'csharp', miembro, firma, campos=props):
             cuerpo += ['', f"    public {_tipo_cs(_tg(m, 'retorno'))} {n}({con_params(params)})", '    {',
                        '        throw new NotImplementedException();', '    }']

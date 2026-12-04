@@ -318,8 +318,9 @@ def t_ver_visual(a):
 
 
 @tool('staruml_comparar_codigo', 'Compara un diagrama UML (de clases o de secuencia) contra codigo fuente '
-      '(Java, Python, TypeScript/JavaScript, C#, Kotlin, Go): clases, atributos, metodos, tipos, asociaciones y '
-      'llamadas de secuencia. Devuelve las diferencias y que porcentaje coincide (porcentaje_sincronizacion).',
+      '(Java, Python, TypeScript/JavaScript, C#, Kotlin, Go): clases, atributos, metodos y constructores con su firma '
+      '(parametros y retorno, con sobrecargas), tipos, asociaciones y llamadas de secuencia. Devuelve las diferencias '
+      '(discrepancias_firma en los metodos) y que porcentaje coincide (porcentaje_sincronizacion).',
       obj({'archivo': ARCHIVO, 'diagrama': S(description='Nombre o id del diagrama de clases o secuencia'),
            'ruta_codigo': S(description='Carpeta o archivo de codigo fuente a comparar'),
            'lenguaje': S(enum=['auto', 'java', 'python', 'typescript', 'csharp', 'kotlin', 'go'], description='Lenguaje (default auto)')},

@@ -226,6 +226,22 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
   compara contra las clases o secuencias del diagrama:
   - En clases: compara nombres, atributos, tipos de datos normalizados, métodos y
     asociaciones reflejadas como campos o colecciones (`List<T>`).
+  - Firma de cada método que está en el código: cuántos parámetros tiene, cómo se llama y
+    de qué tipo es cada uno (por posición, también genéricos: `List<X>`, `Map<Long, X>`) y
+    qué regresa. Lo que cambia va en `discrepancias_firma` (firma del diagrama, firma del
+    código y cada diferencia) y cuenta la mitad en `porcentaje_sincronizacion`. Un método
+    sin retorno en el diagrama es `void`. No se compara lo que el código no dice: un
+    parámetro sin tipo en Python o JavaScript, el retorno sin anotación, un parámetro del
+    diagrama sin nombre o los de Go sin nombre.
+  - Sobrecargas: las del diagrama se emparejan con las del código que se llaman igual, de
+    la más parecida a la menos. La que no tiene pareja falta (o sobra) y se nombra con su
+    firma.
+  - Constructores: una operación que se llama como su clase (o `__init__`, o con el
+    estereotipo «create») es constructor y se busca entre los del código, también privados
+    (el de un Singleton): Java y C# (con `: this(...)`), `constructor` de TypeScript,
+    `__init__` de Python, el primario y los secundarios de Kotlin y `NewX` de Go. Una clase
+    sin constructor escrito tiene el implícito sin parámetros. Los constructores del código
+    que el diagrama no muestra no sobran.
   - Kotlin: las propiedades `val`/`var` del constructor primario cuentan como atributos;
     `companion object` e `init` no. Go: los campos embebidos cuentan como herencia, los
     métodos con receptor se asignan a su tipo y `type X int` con constantes `iota` es una
@@ -235,6 +251,8 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
 - `staruml_diagrama_a_codigo`: genera esqueletos limpios y tipados (Java, Python,
   TypeScript, C#) respetando el estándar del lenguaje: getters y setters en Java,
   dataclasses en Python, propiedades automáticas en PascalCase y `namespace` en C#.
+  Los constructores del diagrama salen como constructores con su visibilidad (no como
+  métodos); sin ninguno, Java lleva uno vacío.
 - `staruml_programa_a_diagrama`: dibuja el diagrama de clases de un programa ya hecho.
   - Modelo: un paquete del programa con sus paquetes (anidados como en Java), clases,
     interfaces, enumeraciones y records; atributos y métodos con visibilidad, `static` y

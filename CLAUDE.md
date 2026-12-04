@@ -267,6 +267,25 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
   DTO en la interfaz de un subsistema) se compilan vacías junto (`clases_de_otros_diagramas`).
 - Lo cubre `tests/test_secuencias_de_diseno.py` (las cinco fallan sin estos cambios).
 
+## 3j. Firmas y constructores en la comparación con código (2026-12-03)
+
+- `staruml_comparar_codigo` comparaba los métodos solo por nombre: `aEntidad(dto)` del diagrama contra
+  `aEntidad(DetalleDanioDTO dto, Long idUnidad)` salía igual, y el constructor privado de un BO (`EquipoBO()`) salía como
+  faltante porque los lectores de código descartaban los constructores.
+- Ahora, por cada nombre se emparejan las sobrecargas del diagrama con las del código (`_emparejar_sobrecargas`: firma
+  idéntica, luego solo nombres o retorno distintos, luego mismo número de parámetros) y cada par se revisa con
+  `_diferencias_firma`: cantidad, nombre y tipo de cada parámetro por posición y retorno. Lo que cambia va en
+  `metodos.discrepancias_firma` y vale la mitad, como un atributo con otro tipo. Un retorno ausente en el diagrama es
+  `void`; lo que el código no dice (Python sin anotaciones, JavaScript, `p0` de Go) no se compara.
+- Los lectores guardan `constructores` (Java, C#, TypeScript, Python `__init__`, Kotlin primario y secundarios, Go
+  `NewX`); la extracción marca `es_constructor` (nombre de la clase, `__init__` o «create») y la multiplicidad de un
+  parámetro lo vuelve `List<>`. Sin constructor escrito vale el implícito sin parámetros.
+- Los generadores sacan los constructores del diagrama como constructores con su visibilidad; antes Java hacía un método
+  `equipoBO()` y C# uno `EquipoBO_()`.
+- `test_java_no_repite_los_get_set_del_modelo_y_compila` y `test_metodo_que_se_llama_como_un_campo_no_choca` pedían
+  100 %: su modelo trae `getNombre()` sin retorno (el generador lo saca del campo, `String`) y dos `aplicar(int, int)`
+  (queda uno). Ahora piden exactamente esos hallazgos. Lo cubre `tests/test_firmas.py`.
+
 ## 4. Convenciones y Reglas Inquebrantables
 
 1. **Reglas de Git:**
