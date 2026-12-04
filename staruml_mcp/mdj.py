@@ -10,9 +10,11 @@
 import base64
 import copy
 import datetime
+import glob
 import json
 import math
 import os
+import plistlib
 import random
 import re
 import shutil
@@ -79,11 +81,41 @@ def _buscar_ejecutable(variable, rutas, nombres):
     return next((w for w in map(shutil.which, nombres) if w), None)
 
 
+# donde se busca la app en macOS: instalada, y en un .dmg montado (StarUML 8 se puede usar sin instalar)
+_STARUML_MAC = ('~/Applications/StarUML.app/Contents/MacOS/StarUML', '/Applications/StarUML.app/Contents/MacOS/StarUML')
+_STARUML_DMG = '/Volumes/*/StarUML.app/Contents/MacOS/StarUML'
+
+
+def version_staruml(cli=None):
+    """Version de la aplicacion de StarUML del ejecutable (o del que se encuentre), leida del Info.plist de su .app en
+    macOS: '8.1.0'. None si no se sabe (otros sistemas o sin Info.plist)."""
+    cli = cli or staruml_cli()
+    if not cli:
+        return None
+    plist = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cli))), 'Info.plist')
+    try:
+        with open(plist, 'rb') as f:
+            v = plistlib.load(f).get('CFBundleShortVersionString')
+    except Exception:
+        return None
+    return v if isinstance(v, str) and v.strip() else None
+
+
+def _clave_version(cli):
+    return tuple(int(x) for x in re.findall(r'\d+', version_staruml(cli) or '')[:3])
+
+
 def staruml_cli():
+    """El CLI de StarUML. La variable de entorno manda; en macOS se buscan la app instalada (~/Applications y
+    /Applications) y la de un .dmg montado (/Volumes/StarUML 8.1.0/StarUML.app) y, si hay varias, gana la version mas
+    nueva (a la par, la del orden de busqueda); luego Linux, Windows y el PATH."""
+    if not os.environ.get('STARUML_MCP_STARUML_BIN'):
+        mac = [os.path.expanduser(p) for p in _STARUML_MAC] + sorted(glob.glob(_STARUML_DMG))
+        hay = [p for p in mac if os.path.exists(p)]
+        if hay:
+            return max(hay, key=_clave_version)
     return _buscar_ejecutable('STARUML_MCP_STARUML_BIN',
-                              [os.path.expanduser('~/Applications/StarUML.app/Contents/MacOS/StarUML'),
-                               '/Applications/StarUML.app/Contents/MacOS/StarUML', '/opt/StarUML/staruml',
-                               '/usr/lib/staruml/staruml'] + _programas_windows('StarUML', 'StarUML.exe'),
+                              ['/opt/StarUML/staruml', '/usr/lib/staruml/staruml'] + _programas_windows('StarUML', 'StarUML.exe'),
                               ('staruml', 'StarUML'))
 
 

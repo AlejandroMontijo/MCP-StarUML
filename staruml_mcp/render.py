@@ -2,6 +2,7 @@
 # Funciona en macOS, Linux y Windows: StarUML y Chrome se buscan en las rutas tipicas, en el PATH o en
 # STARUML_MCP_STARUML_BIN / STARUML_MCP_CHROME_BIN; los limites de tiempo se ajustan con
 # STARUML_MCP_EXPORT_TIMEOUT y STARUML_MCP_CHROME_TIMEOUT (segundos).
+import collections
 import hashlib
 import json
 import logging
@@ -398,14 +399,99 @@ def _con_geometria(v):
         all(isinstance(v.get(k), (int, float)) and not isinstance(v.get(k), bool) for k in ('left', 'top', 'width', 'height'))
 
 
+def _desfase_del_modelo(dg):
+    """Cuanto corre StarUML el dibujo al exportarlo: deja 10 px de margen antes de lo que esta mas a la izquierda y mas
+    arriba (las vistas de primer nivel y los puntos de las lineas). StarUML 7 lo pone en el transform de cada texto;
+    StarUML 8 ya escribe las coordenadas corridas, sin transform, asi que se calcula del modelo."""
+    xs, ys = [], []
+    for v in dg.get('ownedViews', []):
+        if v.get('visible') is False:
+            continue
+        if isinstance(v.get('points'), str) and v['points'].strip():
+            for p in v['points'].split(';'):
+                a, _, b = p.partition(':')
+                try:
+                    xs.append(float(a))
+                    ys.append(float(b))
+                except ValueError:
+                    pass
+        elif _con_geometria(v):
+            xs.append(v['left'])
+            ys.append(v['top'])
+    return (10 - min(xs), 10 - min(ys)) if xs else (0.0, 0.0)
+
+
+def _rectangulos_path(s):
+    """(x, y, ancho, alto) de los <path> con relleno que son un rectangulo sin girar (M x y L ... Z): asi dibuja
+    StarUML 8 las cajas y las activaciones de las secuencias (StarUML 7 las dibuja con <rect>)."""
+    res = set()
+    for m in re.finditer(r'<path([^>]*)/?>', s):
+        a = m.group(1)
+        if (_atributo(a, 'fill', 'none') or 'none').strip().lower() in ('none', 'transparent') \
+                or _numero(_atributo(a, 'fill-opacity'), 1.0) < 1:
+            continue  # sin relleno, o la sombra (transparente) que StarUML 8 pone 7 px abajo de cada caja
+        d = _atributo(a, 'd', '') or ''
+        if set(re.findall(r'[A-Za-z]', d)) - {'M', 'L', 'Z', 'z'}:
+            continue
+        v = [float(n) for n in re.findall(_NUM, d)]
+        if len(v) < 8 or len(v) % 2:
+            continue
+        xs, ys = v[0::2], v[1::2]
+        if len({round(x, 1) for x in xs}) == 2 and len({round(y, 1) for y in ys}) == 2:
+            res.add((round(min(xs), 2), round(min(ys), 2), round(max(xs) - min(xs), 2), round(max(ys) - min(ys), 2)))
+    return sorted(res)
+
+
+def _lineas_bajo_su_etiqueta(caminos, desde, hasta, texto):
+    """StarUML 8 dibuja cada linea y enseguida su etiqueta sobre un fondo opaco (el nombre de un flujo de datos va al
+    centro de su linea; el de un mensaje de comunicacion, junto a su flecha). Si entre el texto anterior y este hay un
+    <path> relleno que cubre al texto, las lineas dibujadas antes de ese fondo (y despues del texto anterior) son de la
+    etiqueta y quedan tapadas por ella: no es una linea sobre un texto. Regresa el inicio de esas lineas."""
+    entre = [(i, a) for i, a in caminos if desde <= i < hasta]
+    _, x0, y0, x1, y1 = texto
+    for k in range(len(entre) - 1, -1, -1):
+        i, a = entre[k]
+        if _es_linea(a):
+            return set()
+        caja = _rectangulos_path(f'<path{a}/>')
+        if caja and caja[0][0] <= x0 + 2 and caja[0][1] <= y0 + 2 and x1 - 2 <= caja[0][0] + caja[0][2] \
+                and y1 - 2 <= caja[0][1] + caja[0][3]:
+            return {j for j, b in entre[:k] if _es_linea(b)}
+    return set()
+
+
+def _desfase_sin_transform(s, dg):
+    """Desfase de un SVG sin transform en los textos. Primero se emparejan sus rectangulos con las vistas del modelo
+    del mismo tamano (el desfase mas comun; 0 si el SVG ya esta en coordenadas del modelo). Sin cajas que emparejar
+    (iconos de robustez, casos de uso), el de StarUML 8 (se reconoce por sus colores rgb() o xml:space) se calcula del
+    borde del modelo; cualquier otro se toma sin desfase."""
+    vistas = [v for v in dg.get('ownedViews', []) if _con_geometria(v)]
+    cuenta = collections.Counter()
+    for x, y, w, h in _rectangulos_path(s):
+        for v in vistas:
+            if abs(v['width'] - w) < 0.6 and abs(v['height'] - h) < 0.6:
+                cuenta[(round(x - v['left'], 1), round(y - v['top'], 1))] += 1
+    if cuenta:
+        return cuenta.most_common(1)[0][0]
+    if 'xml:space="preserve"' in s or 'rgb(' in s:
+        return _desfase_del_modelo(dg)
+    return (0.0, 0.0)
+
+
 def revisar_svg(svg, mdj, diagrama, max_items=80):
     """Lineas que cruzan notas o cajas, lineas sobre etiquetas, etiquetas encimadas,
-    texto que se sale de las notas y etiquetas sobre activaciones (secuencias)."""
+    texto que se sale de las notas y etiquetas sobre activaciones (secuencias). Lee el SVG de StarUML 7 (desfase en el
+    transform de los textos, linea base central, activaciones con <rect>) y el de StarUML 8 (coordenadas ya corridas,
+    linea base alphabetic, activaciones con <path>). La marca UNREGISTERED que pone StarUML sin licencia no es parte
+    del diagrama y no se revisa."""
     with open(os.path.expanduser(svg), encoding='utf-8') as f:
         s = f.read()
     doc = Doc(mdj)
     dg = doc.diagram(diagrama)
     textos, girados, off = [], [], None
+    caminos = [(m.start(), m.group(1)) for m in re.finditer(r'<path([^>]*)/?>', s)]
+    tapadas, fin_anterior = {}, 0  # indice del texto -> inicio de las lineas que tapa su fondo
+    sin_transform = 'matrix(' not in s  # StarUML 8: textos y rellenos en las mismas coordenadas
     for m in re.finditer(r'<text([^>]*)>([^<]*)</text>', s):
         a, t = m.group(1), unescape(m.group(2))
         if not t.strip():
@@ -413,6 +499,10 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
         # atributos que falten toman el valor por defecto de SVG
         x, y = _numero(_atributo(a, 'x')), _numero(_atributo(a, 'y'))
         px = _numero(_atributo(a, 'font-size'), 13.0) or 13.0
+        if t.strip() == 'UNREGISTERED' and px <= 9:
+            continue  # marca de agua de StarUML sin licencia, repetida en todo el fondo
+        if 'alphabetic' in (_atributo(a, 'dominant-baseline', '') or ''):
+            y -= 0.275 * px  # StarUML 8: y es la linea base; el centro del texto (Arial) queda 0.275 em arriba
         peso = _atributo(a, 'font-weight', 'normal')
         bold = 'bold' in peso or _numero(peso, 400) >= 600
         tr = re.search(r'matrix\(1 0 0 1 (-?[\d.]+) (-?[\d.]+)\)', a)
@@ -422,9 +512,16 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
         anc = _atributo(a, 'text-anchor', 'start')
         x0 = x - w / 2 if anc == 'middle' else (x - w if anc == 'end' else x)
         gm = re.search(r'matrix\((-?[\d.e+-]+) (-?[\d.e+-]+) (-?[\d.e+-]+) (-?[\d.e+-]+) (-?[\d.e+-]+) (-?[\d.e+-]+)\)', a)
-        if gm and not tr:
-            # texto girado (nombres de carriles, pools y lanes): se transforman las esquinas de su caja
+        rot = re.search(r'rotate\(\s*(' + _NUM + r')(?:[\s,]+(' + _NUM + r')[\s,]+(' + _NUM + r'))?\s*\)', a)
+        if rot and not gm:
+            # StarUML 8 gira con rotate(angulo cx cy): es la matriz de girar alrededor de (cx, cy)
+            ang, cx, cy = math.radians(float(rot.group(1))), float(rot.group(2) or 0), float(rot.group(3) or 0)
+            co, si = math.cos(ang), math.sin(ang)
+            ma, mb, mc, md, me, mf = co, si, -si, co, cx - co * cx + si * cy, cy - si * cx - co * cy
+        elif gm and not tr:
             ma, mb, mc, md, me, mf = (float(g) for g in gm.groups())
+        if (rot and not gm) or (gm and not tr):
+            # texto girado (nombres de carriles, pools y lanes): se transforman las esquinas de su caja
             arriba = 'text-before-edge' in (_atributo(a, 'dominant-baseline', '') or '')
             y0, y1 = (y, y + px) if arriba else (y - px / 2 + 1, y + px / 2 - 1)
             esq = [(ma * cx + mc * cy + me, mb * cx + md * cy + mf) for cx in (x0, x0 + w) for cy in (y0, y1)]
@@ -435,14 +532,23 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
             textos.append((t, x0, y + 1, x0 + w, y + px - 1))  # y es el borde de arriba del texto
         else:
             textos.append((t, x0, y - px / 2 + 1, x0 + w, y + px / 2 - 1))
-    dx, dy = off if off else (0, 0)
+        tapa = sin_transform and _lineas_bajo_su_etiqueta(caminos, fin_anterior, m.start(), textos[-1])
+        if tapa:
+            tapadas[len(textos) - 1] = tapa
+        fin_anterior = m.end()
+    if off is None and 'matrix(' not in s:
+        # StarUML 8: sin transform, todo (tambien los textos) viene ya corrido; se regresa a las coordenadas del modelo
+        dx, dy = _desfase_sin_transform(s, dg)
+        textos = [(t, a_ - dx, b_ - dy, c_ - dx, d_ - dy) for t, a_, b_, c_, d_ in textos]
+    else:
+        dx, dy = off if off else (0, 0)
     # los girados estan en coordenadas del SVG; los demas, en las del desfase de StarUML
     textos += [(t, a_ - dx, b_ - dy, c_ - dx, d_ - dy) for t, a_, b_, c_, d_ in girados]
     polis = []
-    for m in re.finditer(r'<path([^>]*)/?>', s):
-        if _es_linea(m.group(1)):
-            for pts in _polilineas(_atributo(m.group(1), 'd', '')):
-                polis.append([(px_ - dx, py_ - dy) for px_, py_ in pts])
+    for inicio, a in caminos:
+        if _es_linea(a):
+            for pts in _polilineas(_atributo(a, 'd', '')):
+                polis.append((inicio, [(px_ - dx, py_ - dy) for px_, py_ in pts]))
     vistas = [v for v in dg.get('ownedViews', []) if _con_geometria(v)]
     # cajas que una linea no debe cruzar: todas las vistas menos las zonas; de una lifeline de secuencia solo cuenta
     # su encabezado (los mensajes pasan por su linea punteada)
@@ -474,7 +580,7 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
               [(f'LINEA CRUZA CAJA {n}', enc(r, 4), r) for n, r in cajas]
     prob, nseg = [], 0
     rd = lambda p: [round(c) for c in p]
-    for pts in polis:
+    for inicio, pts in polis:
         # las cajas y notas donde empieza o termina la linea (y las que las contienen) son suyas: no las cruza
         suyas = {k for k, (_, _, r) in enumerate(figuras) if dentro(pts[0], r, 3) or dentro(pts[-1], r, 3)}
         for p, q in zip(pts, pts[1:]):
@@ -484,7 +590,9 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
             for k, (texto, r, _) in enumerate(figuras):
                 if k not in suyas and _cruza(p, q, r):
                     prob.append(f'{texto} {rd(p)}-{rd(q)}')
-            for t in textos:
+            for i, t in enumerate(textos):
+                if inicio in tapadas.get(i, ()):
+                    continue  # su propia etiqueta, con fondo encima: la linea queda tapada y el texto se lee
                 if _cruza(p, q, enc((t[1], t[2], t[3], t[4]), 1)):
                     prob.append(f'LINEA SOBRE TEXTO "{t[0][:50]}" {rd(p)}-{rd(q)}')
     for i, a in enumerate(textos):
@@ -506,6 +614,9 @@ def revisar_svg(svg, mdj, diagrama, max_items=80):
         rx, ry = (float(tr.group(1)), float(tr.group(2))) if tr else (0, 0)
         x, y = _numero(_atributo(a, 'x')) + rx - dx, _numero(_atributo(a, 'y')) + ry - dy
         acts.append((x, y, x + 14, y + alto))
+    for x, y, ancho, alto in _rectangulos_path(s):  # StarUML 8
+        if abs(ancho - 14) <= 0.01 and alto >= 18 and (x - dx, y - dy, x - dx + 14, y - dy + alto) not in acts:
+            acts.append((x - dx, y - dy, x - dx + 14, y - dy + alto))
     for t in textos:
         for r in acts:
             if t[1] < r[2] and r[0] < t[3] and t[2] < r[3] and r[1] < t[4]:

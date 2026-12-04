@@ -21,9 +21,10 @@ Con él se puede:
 ## Requisitos
 
 - **Python 3.9** o superior.
-- **StarUML**, para exportar y ver diagramas. Se busca en `STARUML_MCP_STARUML_BIN`, en las rutas de instalación de
-  macOS (`~/Applications`, `/Applications`), Windows (`Program Files`, `%LOCALAPPDATA%\Programs`) y Linux
-  (`/opt/StarUML`), y como `staruml` en el `PATH`.
+- **StarUML** 7 u 8, para exportar y ver diagramas. Se busca en `STARUML_MCP_STARUML_BIN`, en las rutas de instalación
+  de macOS (`~/Applications`, `/Applications`) y en un `.dmg` montado (`/Volumes/StarUML 8.1.0/StarUML.app`: la 8 se
+  puede usar sin instalarla), Windows (`Program Files`, `%LOCALAPPDATA%\Programs`) y Linux (`/opt/StarUML`), y como
+  `staruml` en el `PATH`. En macOS, si hay varias, gana la versión más nueva.
 - **Chrome, Chromium o Edge** (opcional), para convertir SVG a PNG y recortar zonas.
 - Funciona en macOS, Linux y Windows.
 
@@ -63,7 +64,7 @@ En la columna **Tipo**:
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
-| `staruml_estado` | lectura | Dice si StarUML está abierto y dónde están su CLI, Chrome y la carpeta de respaldos. `staruml_abierto` es `null` si no se pudo revisar. |
+| `staruml_estado` | lectura | Dice si StarUML está abierto y dónde están su CLI (con su versión), Chrome y la carpeta de respaldos. `staruml_abierto` es `null` si no se pudo revisar. |
 | `staruml_reglas` | lectura | Devuelve las convenciones de trabajo de [`docs/reglas.md`](docs/reglas.md). |
 | `mdj_resumen` | lectura | Lista los diagramas (tipo, nombre, id, cuántas vistas, cuál abre por defecto) y cuenta las clases por estereotipo. |
 | `mdj_modelo` | lectura | Clases y actores con estereotipo, atributos, métodos y documentación; asociaciones con multiplicidades, roles y navegabilidad; generalizaciones y dependencias. |
@@ -82,7 +83,7 @@ En la columna **Tipo**:
 |---|---|---|
 | `staruml_exportar` | cambia | Exporta a SVG, PNG, JPEG o PDF con el CLI de StarUML. Elige el diagrama por id, así que funciona con nombres repetidos o con caracteres raros; el archivo lleva el nombre del diagrama (los repetidos, `nombre__id`). Sobrescribe archivos con el mismo nombre. |
 | `staruml_ver_visual` | cambia | Exporta un diagrama y lo devuelve como imagen PNG. Guarda una caché en la carpeta temporal y, si se pide, una copia en `salida` (debe ser `.png`; nunca reemplaza otro tipo de archivo). |
-| `svg_revisar` | lectura | Revisa un SVG exportado: líneas que cruzan cajas, notas o textos, etiquetas encimadas y textos que se salen. |
+| `svg_revisar` | lectura | Revisa un SVG exportado: líneas que cruzan cajas, notas o textos, etiquetas encimadas y textos que se salen. Lee el SVG de StarUML 7 y el de StarUML 8 y da lo mismo con los dos. |
 | `svg_recortar` | cambia | Recorta una zona de un SVG a PNG con Chrome. La `salida` debe ser `.png` y la zona debe caer dentro del SVG. |
 
 ### Código

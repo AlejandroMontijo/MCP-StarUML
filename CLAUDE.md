@@ -286,6 +286,21 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
   100 %: su modelo trae `getNombre()` sin retorno (el generador lo saca del campo, `String`) y dos `aplicar(int, int)`
   (queda uno). Ahora piden exactamente esos hallazgos. Lo cubre `tests/test_firmas.py`.
 
+## 3k. StarUML 8 (2026-12-04)
+
+- La 8 (8.1.0) es nativa (Metal/AppKit), no Electron: no trae `app.asar`. Su CLI tiene los mismos subcomandos y opciones
+  (`image|pdf|html|exec|ejs`, `-f -s -o`). Se puede usar desde el `.dmg` montado.
+- `staruml_cli()` busca también `/Volumes/*/StarUML.app` (`_STARUML_DMG`) y, en macOS, gana la versión más nueva
+  (`version_staruml`, del `Info.plist`); `staruml_estado` la reporta.
+- SVG de la 8: sin `transform` (coordenadas ya corridas), línea base `alphabetic`, `rotate(-90 cx cy)`, cajas y
+  activaciones con `<path>`, sombras con `fill-opacity`, colores `rgb()` y tema del sistema. `revisar_svg` calcula el
+  desfase (`_desfase_sin_transform`: rectángulos contra vistas o borde del modelo) y la línea tapada por el fondo de su
+  propia etiqueta no cuenta (`_lineas_bajo_su_etiqueta`, solo sin `transform`). Con el CU-02 (31 diagramas) y la galería,
+  la 7 y la 8 dan lo mismo. La marca `UNREGISTERED` (7 sin licencia) ya no se revisa: con ella fallaban 11 pruebas.
+- `.mdj` guardado por la 8: `documentVersion: 8` en la raíz, colores como variables (`$gray5`), `EdgeLabelView.visible`
+  explícito. El MCP lo lee, valida y edita sin cambios; lo que dibuja se ve bien en la 8.
+- Lo cubre `tests/test_staruml8.py` (sin StarUML).
+
 ## 4. Convenciones y Reglas Inquebrantables
 
 1. **Reglas de Git:**
