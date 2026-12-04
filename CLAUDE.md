@@ -47,7 +47,9 @@ Imports entre módulos: relativos dentro del paquete (`from . import mdj as M`);
 
 > **Pruebas y CI:** `tests/` se versiona (se quitó y se restauró el 2026-10-11). La integración continua
 > (`.github/workflows/pruebas.yml`, restaurada el 2026-10-18) corre `ruff check --select F,E9 .` y la suite en macOS,
-> Linux y Windows con Python 3.9 y 3.12 en cada push y PR; igual conviene correr las pruebas en local antes de cada PR.
+> Linux y Windows con Python 3.9 y 3.12 en cada push y PR (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
+> `ubuntu-latest` es 26.04 y `actions/setup-python` no tiene 3.9 para ella); igual conviene correr las pruebas en local
+> antes de cada PR.
 > Las que necesitan StarUML se omiten en el CI. `pruebas/`, `respaldos/` y `salidas/` son carpetas locales e ignoradas. Las pruebas que usan un modelo real se omiten si no hay `pruebas/*.mdj` ni `STARUML_MCP_MODELO_REAL`.
 
 ---
