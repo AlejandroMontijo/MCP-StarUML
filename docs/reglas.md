@@ -38,6 +38,21 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
   comenta) son de la paleta común: `mdj_dibujar` los pone en cualquier tipo de diagrama.
 - Revisar siempre con `svg_revisar` después de exportar: líneas que cruzan notas o
   cajas, líneas sobre etiquetas, etiquetas encimadas y texto que se sale de las notas.
+- StarUML 7 y 8 exportan con el mismo CLI, pero el SVG cambia y `svg_revisar` lee los dos:
+  - La 7 pone el desfase del dibujo en el `transform` de cada texto; la 8 escribe las
+    coordenadas ya corridas. El desfase de la 8 sale de emparejar sus rectángulos con las
+    vistas del modelo o, sin cajas, del borde del dibujo (10 px de margen).
+  - La 8 usa la línea base `alphabetic` (el centro del texto queda 0.275 em arriba de `y`),
+    gira con `rotate(...)`, dibuja cajas y activaciones con `<path>` y pone sombras
+    transparentes, que no cuentan.
+  - La 8 dibuja el nombre de un flujo de datos al centro de su línea y el de un mensaje de
+    comunicación junto a su flecha, con un fondo opaco encima: la línea que su propia
+    etiqueta tapa no es una línea sobre un texto.
+  - La marca `UNREGISTERED` de StarUML sin licencia no se revisa.
+  - La 8 exporta con el tema del sistema (en modo oscuro, cajas oscuras) y en un `.mdj`
+    que ella guarda los colores son variables (`$gray5`) y la raíz lleva
+    `documentVersion: 8`; el MCP lo lee, lo valida y lo edita igual.
+  - Cada exportación por CLI (7 u 8) aparece en los archivos recientes de StarUML.
 
 ## Robustez (OOSE)
 

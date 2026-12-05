@@ -47,7 +47,9 @@ Imports entre módulos: relativos dentro del paquete (`from . import mdj as M`);
 
 > **Pruebas y CI:** `tests/` se versiona (se quitó y se restauró el 2026-10-11). La integración continua
 > (`.github/workflows/pruebas.yml`, restaurada el 2026-10-18) corre `ruff check --select F,E9 .` y la suite en macOS,
-> Linux y Windows con Python 3.9 y 3.12 en cada push y PR; igual conviene correr las pruebas en local antes de cada PR.
+> Linux y Windows con Python 3.9 y 3.12 en cada push y PR (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
+> `ubuntu-latest` es 26.04 y `actions/setup-python` no tiene 3.9 para ella); igual conviene correr las pruebas en local
+> antes de cada PR.
 > Las que necesitan StarUML se omiten en el CI. `pruebas/`, `respaldos/` y `salidas/` son carpetas locales e ignoradas. Las pruebas que usan un modelo real se omiten si no hay `pruebas/*.mdj` ni `STARUML_MCP_MODELO_REAL`.
 
 ---
@@ -285,6 +287,21 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
 - `test_java_no_repite_los_get_set_del_modelo_y_compila` y `test_metodo_que_se_llama_como_un_campo_no_choca` pedían
   100 %: su modelo trae `getNombre()` sin retorno (el generador lo saca del campo, `String`) y dos `aplicar(int, int)`
   (queda uno). Ahora piden exactamente esos hallazgos. Lo cubre `tests/test_firmas.py`.
+
+## 3k. StarUML 8 (2026-12-04)
+
+- La 8 (8.1.0) es nativa (Metal/AppKit), no Electron: no trae `app.asar`. Su CLI tiene los mismos subcomandos y opciones
+  (`image|pdf|html|exec|ejs`, `-f -s -o`). Se puede usar desde el `.dmg` montado.
+- `staruml_cli()` busca también `/Volumes/*/StarUML.app` (`_STARUML_DMG`) y, en macOS, gana la versión más nueva
+  (`version_staruml`, del `Info.plist`); `staruml_estado` la reporta.
+- SVG de la 8: sin `transform` (coordenadas ya corridas), línea base `alphabetic`, `rotate(-90 cx cy)`, cajas y
+  activaciones con `<path>`, sombras con `fill-opacity`, colores `rgb()` y tema del sistema. `revisar_svg` calcula el
+  desfase (`_desfase_sin_transform`: rectángulos contra vistas o borde del modelo) y la línea tapada por el fondo de su
+  propia etiqueta no cuenta (`_lineas_bajo_su_etiqueta`, solo sin `transform`). Con el CU-02 (31 diagramas) y la galería,
+  la 7 y la 8 dan lo mismo. La marca `UNREGISTERED` (7 sin licencia) ya no se revisa: con ella fallaban 11 pruebas.
+- `.mdj` guardado por la 8: `documentVersion: 8` en la raíz, colores como variables (`$gray5`), `EdgeLabelView.visible`
+  explícito. El MCP lo lee, valida y edita sin cambios; lo que dibuja se ve bien en la 8.
+- Lo cubre `tests/test_staruml8.py` (sin StarUML).
 
 ## 4. Convenciones y Reglas Inquebrantables
 

@@ -80,7 +80,7 @@ def test_busca_staruml_y_chrome_en_el_path(tmp_path, monkeypatch):
     monkeypatch.delenv('STARUML_MCP_CHROME_BIN', raising=False)
     monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ.get('PATH', ''))
     # se esconden las instalaciones de la maquina (tambien las de ~/Applications) para que gane el PATH
-    ocultas = ('/Applications', os.path.expanduser('~/Applications'), '/opt/StarUML', '/usr/lib/staruml')
+    ocultas = ('/Applications', os.path.expanduser('~/Applications'), '/Volumes', '/opt/StarUML', '/usr/lib/staruml')
     monkeypatch.setattr(os.path, 'exists', lambda p, _e=os.path.exists: _e(p) and not p.startswith(ocultas))
     if os.name != 'nt':
         assert M.staruml_cli() == str(tmp_path / 'staruml')

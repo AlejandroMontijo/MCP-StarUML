@@ -119,10 +119,11 @@ def escribir(doc, a, extra=None):
 # ---------------------------------------------------------------------------
 
 @tool('staruml_estado', 'Dice si la aplicacion de StarUML esta abierta (no se debe escribir el .mdj si lo esta), '
-      'y donde estan el CLI de StarUML, Chrome y la carpeta de respaldos.', obj({}), ro('Estado de StarUML'))
+      'y donde estan el CLI de StarUML (con su version), Chrome y la carpeta de respaldos.', obj({}), ro('Estado de StarUML'))
 def t_estado(a):
-    return {'staruml_abierto': M.staruml_gui_abierto(), 'cli_staruml': M.staruml_cli(), 'chrome': M.chrome_bin(),
-            'carpeta_respaldos': M.BACKUP_DIR, 'version_mcp': VERSION}
+    cli = M.staruml_cli()
+    return {'staruml_abierto': M.staruml_gui_abierto(), 'cli_staruml': cli, 'version_staruml': M.version_staruml(cli),
+            'chrome': M.chrome_bin(), 'carpeta_respaldos': M.BACKUP_DIR, 'version_mcp': VERSION}
 
 
 @tool('staruml_reglas', 'Devuelve las convenciones de trabajo: formato del archivo, respaldo, lineas en diagramas de clases, '
