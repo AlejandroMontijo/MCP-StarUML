@@ -191,10 +191,11 @@ DESTRUCTIVAS = {'staruml_exportar', 'svg_recortar', 'staruml_ver_visual', 'staru
                 'staruml_codigo_a_diagrama', 'staruml_programa_a_diagrama', 'mdj_diagrama_crear', 'mdj_renombrar',
                 'mdj_documentacion', 'mdj_atributos', 'mdj_asociacion_editar', 'mdj_borrar', 'mdj_vista_mover',
                 'mdj_linea_ruta', 'mdj_linea_etiqueta', 'mdj_nota', 'mdj_secuencia_generar',
-                'mdj_robustez_generar', 'staruml_vivo_imagen', 'staruml_vivo_script'}
+                'mdj_robustez_generar', 'staruml_vivo_imagen', 'staruml_vivo_script', 'mdj_operaciones'}
 # solo agregan
 ADITIVAS = {'mdj_respaldar', 'mdj_clase_crear', 'mdj_paquete_crear', 'mdj_dibujar', 'mdj_diagrama_generar',
-            'mdj_elemento_crear', 'mdj_relacion_crear', 'mdj_asociacion_crear', 'mdj_vista_agregar'}
+            'mdj_elemento_crear', 'mdj_relacion_crear', 'mdj_asociacion_crear', 'mdj_vista_agregar',
+            'mdj_fragmento', 'mdj_proyecto_crear'}
 
 
 def test_anotaciones_de_todas_las_herramientas():

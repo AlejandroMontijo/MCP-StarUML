@@ -22,7 +22,7 @@ Desde el 2026-10-11 el código vive en el paquete `staruml_mcp/` y la documentac
 MCP StarUML/
 ├── server.py              # Punto de entrada: python3 server.py (o python3 -m staruml_mcp)
 ├── staruml_mcp/
-│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 44 herramientas (@tool + esquema + anotaciones)
+│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 47 herramientas (@tool + esquema + anotaciones)
 │   ├── mdj.py             # Lectura, manipulación JSON, validación (reglas_oose) y guardado seguro del .mdj
 │   ├── uml.py             # Motor genérico: los 28 tipos de diagrama y sus símbolos desde plantillas y metamodelo
 │   ├── robustez.py        # Diagrama de análisis (robustez) con la disposición del curso (mdj_robustez_generar)

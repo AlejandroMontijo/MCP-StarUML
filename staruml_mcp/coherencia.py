@@ -1071,6 +1071,7 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
     usan_pantallas = {_ref(m.get('source')) for m in msgs if m.get('messageSort') != 'reply'
                       and (lls.get(_ref(m.get('source'))) or {}).get('kind') == 'actor'
                       and (lls.get(_ref(m.get('target'))) or {}).get('kind') == 'boundary'}
+    llamados = set()  # lifelines a las que alguien ya llamo: quien empieza recibe sus datos de fuera del diagrama
     for n, m in enumerate(msgs, 1):
         sid, tid = _ref(m.get('source')), _ref(m.get('target'))
         s, t = lls.get(sid), lls.get(tid)
@@ -1145,11 +1146,16 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
             usadas.update(o['_id'] for o in elegidas)
 
         # 4. argumentos que no salen de ningun lado
-        if parametros and args and ts is not None and tt is not None and s['kind'] != 'actor':
+        if parametros and args and ts is not None and tt is not None and s['kind'] != 'actor' and sid in llamados:
             alc = idx.alcance(ts['_id'], tt['_id'])
             rec = recibidos[sid]
             cerca = idx.cerca(ts['_id'], tt['_id']) | palabras_ll
-            completos = alc.completos | idx.globales | nombres_ll | rec.completos | cerca
+            # la variable de un loop ("por cada trabajo", "trabajo : trabajos") sale de su guarda
+            guardas = set()
+            for op_id in (ubic.get(m.get('_id')) or {}).values():
+                for w in re.findall(r'[^\W\d]\w*', _txt((doc.ids.get(op_id) or {}).get('guard'))):
+                    guardas |= _variantes(_norm(w))
+            completos = alc.completos | idx.globales | nombres_ll | rec.completos | cerca | guardas
             partes = alc.partes | rec.partes | cerca
             sueltas = rec.partes - idx.rotulos  # solicitado (de equipoSolicitado) si; renta (de diasRenta) no
             faltan, vistos = [], set()
@@ -1193,6 +1199,7 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
                     hallazgo(probs, 'replies', f'No hay una llamada pendiente de {et} a {es}: la del mensaje '
                              f'{previa[0]} {cuando}')
         elif not rep:
+            llamados.add(tid)
             # quien manda esta activo por la ultima llamada que recibio: lo que llamo despues ya regreso
             j = next((k for k in range(len(pendientes) - 1, -1, -1) if pendientes[k][2] == sid), None)
             _cerrar(pendientes, 0 if j is None else j + 1, None if j is None else sid, cerradas,

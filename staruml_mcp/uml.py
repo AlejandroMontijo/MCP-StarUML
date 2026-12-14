@@ -2837,3 +2837,66 @@ def validar_metamodelo(doc):
                     if not o or not o.get('_type', '').endswith('View'):
                         avisos.append(f'{dg.get("name")}: la linea {v["_id"]} ({t}) no tiene {k} valido')
     return avisos
+
+
+OPERADORES = ('loop', 'opt', 'alt', 'break', 'par', 'critical', 'neg', 'assert', 'strict', 'seq', 'ignore', 'consider')
+
+
+def fragmento(doc, diagrama, operador, desde, hasta, nombre='', guardas=()):
+    """Fragmento combinado (loop, opt, alt...) en un diagrama de secuencia que encierra los mensajes desde..hasta
+    (numeros, en el orden de la interaccion). Un operando por guarda (al menos uno); el primero encierra los mensajes
+    y los demas van debajo, como los dibuja StarUML. Lo crea con el simbolo de la paleta (Combined Fragment)."""
+    dg = doc.diagram(diagrama)
+    if dg.get('_type') != 'UMLSequenceDiagram':
+        raise MdjError(f'{dg.get("name")} no es un diagrama de secuencia')
+    if operador not in OPERADORES:
+        raise MdjError(f'Operador "{operador}" no valido: {", ".join(OPERADORES)}')
+    it = M.interaction_of(doc, dg)
+    msgs = it.get('messages') or []
+    if not (isinstance(desde, int) and isinstance(hasta, int) and 1 <= desde <= hasta <= len(msgs)):
+        raise MdjError(f'desde y hasta van de 1 a {len(msgs)} (los mensajes de {dg.get("name")}), con desde <= hasta')
+    ys, xs = {}, []
+    for v in dg.get('ownedViews') or []:
+        if v.get('_type') == 'UMLSeqMessageView' and isinstance(v.get('model'), dict) and v.get('points'):
+            pts = [tuple(float(c) for c in p.split(':')) for p in v['points'].split(';') if ':' in p]
+            if pts:
+                ys[v['model']['$ref']] = pts[0][1]
+        if v.get('_type') == 'UMLSeqLifelineView' and isinstance(v.get('left'), (int, float)):
+            xs.append((v['left'], v['left'] + v.get('width', 0)))
+    sel = [m['_id'] for m in msgs[desde - 1:hasta]]
+    if any(i not in ys for i in sel):
+        raise MdjError('Algun mensaje de ese rango no esta dibujado en el diagrama')
+    guardas = [g if isinstance(g, str) else '' for g in (guardas or [''])]
+    arriba, abajo = min(ys[i] for i in sel) - 25, max(ys[i] for i in sel) + 20
+    izq = (min(a for a, _ in xs) - 20) if xs else 20
+    der = (max(b for _, b in xs) + 20) if xs else 2420
+    extra = 40 * (len(guardas) - 1)
+    r = dibujar(doc, dg['_id'], 'Combined Fragment', nombre or None, izq, arriba - 20, der - izq, abajo - arriba + 20 + extra)
+    doc.reindex()
+    fv, fr = doc.ids[r['vista']], doc.ids[r['elemento']]
+    fr['interactionOperator'] = operador
+    if not nombre:
+        fr.pop('name', None)
+    for s in fv.get('subViews') or []:
+        if s.get('_id') == (fv.get('frameTypeLabel') or {}).get('$ref'):
+            s['text'] = operador
+        if s.get('_id') == (fv.get('nameLabel') or {}).get('$ref'):
+            s['text'] = nombre or ''
+    comp = doc.ids[fv['operandCompartment']['$ref']]
+    ops = [o for o in fr.get('operands') or [] if isinstance(o, dict)]
+    while len(ops) < len(guardas):
+        ops.append({'_type': 'UMLInteractionOperand', '_id': doc.new_id(), '_parent': M.ref(fr['_id']),
+                    'name': f'Operand{len(ops) + 1}'})
+    fr['operands'] = ops
+    vistas = []
+    for k, (o, g) in enumerate(zip(ops, guardas)):
+        if g:
+            o['guard'] = g
+        top, alto = (arriba, abajo - arriba) if k == 0 else (abajo + 40 * (k - 1), 40)
+        vistas.append({'_type': 'UMLInteractionOperandView', '_id': doc.new_id(), '_parent': M.ref(comp['_id']),
+                       'model': M.ref(o['_id']), 'font': 'Arial;13;0', 'parentStyle': True,
+                       'left': izq, 'top': top, 'width': der - izq, 'height': alto})
+    comp.update({'subViews': vistas, 'left': izq, 'top': arriba, 'width': der - izq, 'height': abajo - arriba + extra})
+    doc.reindex()
+    return {'fragmento': fr['_id'], 'vista': fv['_id'], 'operandos': [o['_id'] for o in ops],
+            'mensajes': [desde, hasta], 'avisos': r.get('avisos', [])}

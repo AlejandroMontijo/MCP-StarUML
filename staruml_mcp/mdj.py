@@ -340,9 +340,18 @@ class Doc:
 
     # --- estereotipos ---
     def stereotype_id(self, name):
-        for o in self.ids.values():
-            if o and o.get('_type') == 'UMLStereotype' and o.get('name') == name:
-                return o['_id']
+        """Id del estereotipo. Si es de robustez y el proyecto no tiene el perfil estandar, se lo agrega como StarUML
+        (self.perfil_agregado queda en True)."""
+        for _ in range(2):
+            for o in self.ids.values():
+                if o and o.get('_type') == 'UMLStereotype' and o.get('name') == name:
+                    return o['_id']
+            if name not in ('boundary', 'control', 'entity'):
+                break
+            from . import proyecto
+            if not proyecto.asegurar_perfil(self):
+                break
+            self.perfil_agregado = True
         raise MdjError(f'No hay estereotipo "{name}" en el perfil del archivo')
 
     def kind(self, el):
@@ -1640,7 +1649,97 @@ def rehacer_operaciones_vista(doc, v, cls):
 def _texto_atributo(doc, a):
     t = a.get('type')
     t = doc.name_of(t['$ref']) if isinstance(t, dict) and t.get('$ref') else (t if isinstance(t, str) else '')
-    return '+' + (a.get('name') or '') + (f': {t}' if t else '')
+    return VISIBILIDAD.get(a.get('visibility', 'public'), '+') + (a.get('name') or '') + (f': {t}' if t else '')
+
+
+_VIS = {v: k for k, v in {'public': '+', 'private': '-', 'protected': '#', 'package': '~'}.items()}
+_MIEMBRO = re.compile(r'^\s*(?P<vis>[-+#~])?\s*(?P<nombre>[^\s:(\[={}]+)\s*'
+                      r'(?:\((?P<params>[^)]*)\))?\s*(?::\s*(?P<tipo>[^\[={}]*?))?\s*'
+                      r'(?:\[(?P<mult>[^\]]*)\])?\s*(?:=\s*(?P<defecto>[^{}]*?))?\s*(?P<props>(?:\{[^}]*\}\s*)*)$')
+_PROPS = {'static': 'isStatic', 'readonly': 'isReadOnly', 'abstract': 'isAbstract', 'leaf': 'isLeaf',
+          'query': 'isQuery', 'derived': 'isDerived'}
+
+
+def leer_miembro(texto, operacion=False):
+    """Un atributo u operacion escrito como en UML: '-nombre: String [0..*] = "x" {static}' o
+    '+buscar(estado: String, ids: Long[*]): List<UnidadDTO> {query}'. Devuelve dict con nombre, visibilidad (o None),
+    tipo (o None si no se escribio), multiplicidad, defecto, propiedades ({isStatic: True...}) y, en una operacion,
+    params [(nombre, tipo, multiplicidad)]."""
+    if not operacion and isinstance(texto, str) and texto.strip() and not re.search(r'[:(\[={}]', texto) \
+            and texto.strip()[0] not in '+-#~':  # solo el nombre (puede llevar espacios): como antes
+        return {'nombre': texto, 'visibilidad': None, 'tipo': None, 'multiplicidad': None, 'defecto': None,
+                'propiedades': {}}
+    m = _MIEMBRO.match(texto if isinstance(texto, str) else '')
+    if not m or (m.group('params') is not None) != operacion:
+        que = 'operacion (nombre(param: Tipo): Retorno)' if operacion else 'atributo (nombre: Tipo)'
+        raise MdjError(f'No entiendo "{texto}" como {que}')
+    props = {}
+    for p in re.findall(r'\{([^}]*)\}', m.group('props') or ''):
+        for x in p.split(','):
+            clave = _PROPS.get(x.strip().replace(' ', '').lower())
+            if not clave:
+                raise MdjError(f'Propiedad desconocida {{{x.strip()}}} en "{texto}": se aceptan '
+                               + ', '.join('{' + k + '}' for k in _PROPS))
+            props[clave] = True
+    out = {'nombre': m.group('nombre'), 'visibilidad': _VIS.get(m.group('vis')) if m.group('vis') else None,
+           'tipo': (m.group('tipo') or '').strip() if m.group('tipo') is not None else None,
+           'multiplicidad': (m.group('mult') or '').strip() or None,
+           'defecto': (m.group('defecto') or '').strip() or None, 'propiedades': props}
+    if operacion:
+        params = []
+        for x in [x.strip() for x in _partir_params(m.group('params'))]:
+            if not x:
+                continue
+            pm = re.match(r'^(?:(in|out|inout)\s+)?([^\s:\[]+)\s*(?::\s*([^\[]+?))?\s*(?:\[([^\]]*)\])?$', x)
+            if not pm:
+                raise MdjError(f'No entiendo el parametro "{x}" de "{texto}" (nombre: Tipo)')
+            params.append({'nombre': pm.group(2), 'tipo': (pm.group(3) or '').strip(), 'multiplicidad': pm.group(4),
+                           'direccion': pm.group(1)})
+        out['params'] = params
+    return out
+
+
+def _partir_params(texto):
+    """Parte por comas fuera de <...>: 'a: Map<String, Long>, b: int' -> 2."""
+    partes, nivel, actual = [], 0, ''
+    for c in texto or '':
+        if c == ',' and nivel == 0:
+            partes.append(actual); actual = ''
+            continue
+        nivel += (c == '<') - (c == '>')
+        actual += c
+    return partes + [actual]
+
+
+def _aplicar_miembro(doc, el, info, tipo_completo=True):
+    """Pone en un atributo (o parametro) lo que dice info; lo que no se escribio queda como estaba."""
+    if info.get('visibilidad'):
+        if info['visibilidad'] == 'public':
+            el.pop('visibility', None)
+        else:
+            el['visibility'] = info['visibilidad']
+    if info.get('tipo') is not None:
+        el['type'] = tipo_de_texto(doc, info['tipo'])
+    for k, campo in (('multiplicidad', 'multiplicity'), ('defecto', 'defaultValue')):
+        if info.get(k):
+            el[campo] = info[k]
+    for k in _PROPS.values():
+        if info.get('propiedades', {}).get(k):
+            el[k] = True
+        elif tipo_completo:
+            el.pop(k, None)
+
+
+def tipo_de_texto(doc, t):
+    """Un tipo escrito: referencia a la clase, interfaz o enumeracion del modelo si hay exactamente una con ese
+    nombre (como lo deja StarUML al elegirla); si no, el texto."""
+    t = (t or '').strip()
+    if re.fullmatch(r'[A-Za-z_]\w*', t):
+        cands = [o for o in doc.ids.values() if o and o.get('name') == t
+                 and o.get('_type') in ('UMLClass', 'UMLInterface', 'UMLEnumeration', 'UMLDataType')]
+        if len(cands) == 1:
+            return ref(cands[0]['_id'])
+    return t
 
 
 VISIBILIDAD = {'public': '+', 'private': '-', 'protected': '#', 'package': '~'}
@@ -1661,14 +1760,20 @@ def _texto_operacion(doc, o, firma=True):
     return f'{texto}({args})' + (f': {ret}' if ret else '')
 
 
-def set_atributos(doc, cls, nombres):
+def set_atributos(doc, cls, textos):
+    """Deja exactamente esos atributos. Cada uno es un nombre o 'visibilidad nombre: Tipo [mult] = defecto {props}';
+    de uno que ya existe (por nombre) se conserva el id y lo que no se escriba."""
+    infos = [leer_miembro(t) for t in textos]
+    nombres = [i['nombre'] for i in infos]
     repetidos = sorted({n for n in nombres if nombres.count(n) > 1})
     if repetidos:  # el mismo atributo quedaria dos veces en el archivo, con el mismo _id
         raise MdjError(f'Atributos repetidos: {repetidos}')
     viejos = {a.get('name'): a for a in cls.get('attributes', [])}
     nuevos = []
-    for n in nombres:
+    for info in infos:
+        n = info['nombre']
         a = viejos.get(n) or {'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']), 'name': n, 'type': ''}
+        _aplicar_miembro(doc, a, info, tipo_completo=False)
         nuevos.append(a)
     quitados = [n for n in viejos if n not in nombres]
     cls['attributes'] = nuevos
@@ -1681,13 +1786,90 @@ def set_atributos(doc, cls, nombres):
     return quitados
 
 
+def _firma_clave(info):
+    return (info['nombre'], tuple((p['tipo'] or '').replace(' ', '') for p in info['params']))
+
+
+def _firma_de_operacion(doc, o):
+    def tipo(t):
+        return doc.name_of(t['$ref']) if isinstance(t, dict) and t.get('$ref') else (t if isinstance(t, str) else '')
+    return (o.get('name'), tuple(tipo(p.get('type')).replace(' ', '') for p in o.get('parameters', [])
+                                 if p.get('direction') != 'return'))
+
+
+def set_operaciones(doc, cls, textos, exacto=True):
+    """Operaciones de una clase o interfaz desde su texto UML ('+buscar(estado: String): List<UnidadDTO> {static}').
+    exacto: quedan solo esas (las demas se quitan); si no, solo se agregan las que falten. Una que ya existe (mismo
+    nombre y tipos de parametros, o mismo nombre si es la unica) conserva su id. Rehace el compartimento en todas sus
+    vistas. Devuelve (agregadas, quitadas)."""
+    infos = [leer_miembro(t, operacion=True) for t in textos]
+    claves = [_firma_clave(i) for i in infos]
+    rep = sorted({f'{n}({", ".join(t)})' for n, t in claves if claves.count((n, t)) > 1})
+    if rep:
+        raise MdjError(f'Operaciones repetidas: {rep}')
+    viejas = list(cls.get('operations') or [])
+    usadas, nuevas, agregadas = set(), [], []
+    for info, clave in zip(infos, claves):
+        mismo = [o for o in viejas if id(o) not in usadas and _firma_de_operacion(doc, o) == clave]
+        if not mismo:
+            solo = [o for o in viejas if id(o) not in usadas and o.get('name') == info['nombre']]
+            mismo = solo if len(solo) == 1 and sum(1 for i in infos if i['nombre'] == info['nombre']) == 1 else []
+        o = mismo[0] if mismo else {'_type': 'UMLOperation', '_id': doc.new_id(), '_parent': ref(cls['_id']),
+                                    'name': info['nombre']}
+        if not mismo:
+            agregadas.append(info['nombre'])
+        usadas.add(id(o))
+        _aplicar_miembro(doc, o, {**info, 'tipo': None, 'multiplicidad': None, 'defecto': None})
+        previos = {p.get('name'): p for p in o.get('parameters', []) if p.get('direction') != 'return'}
+        params = []
+        for pi in info['params']:
+            pa = previos.get(pi['nombre']) or {'_type': 'UMLParameter', '_id': doc.new_id(), '_parent': ref(o['_id']),
+                                               'name': pi['nombre']}
+            pa['type'] = tipo_de_texto(doc, pi['tipo'])
+            for campo, v in (('multiplicity', pi['multiplicidad']), ('direction', pi['direccion'])):
+                if v:
+                    pa[campo] = v
+                else:
+                    pa.pop(campo, None)
+            params.append(pa)
+        ret = next((p for p in o.get('parameters', []) if p.get('direction') == 'return'), None)
+        if info.get('tipo') and info['tipo'] != 'void':
+            ret = ret or {'_type': 'UMLParameter', '_id': doc.new_id(), '_parent': ref(o['_id']), 'direction': 'return'}
+            ret['type'] = tipo_de_texto(doc, info['tipo'])
+            if info.get('multiplicidad'):
+                ret['multiplicity'] = info['multiplicidad']
+            params.append(ret)
+        if params:
+            o['parameters'] = params
+        else:
+            o.pop('parameters', None)
+        nuevas.append(o)
+    quitadas = [o.get('name') for o in viejas if id(o) not in usadas] if exacto else []
+    if not exacto:
+        nuevas = [o for o in viejas if id(o) not in usadas] + nuevas
+    cls['operations'] = nuevas
+    if not nuevas:
+        cls.pop('operations', None)
+    doc.reindex()
+    for _, v in doc.views_of(cls['_id']):
+        if any(s.get('_type') == 'UMLOperationCompartmentView' for s in v.get('subViews', [])):
+            rehacer_operaciones_vista(doc, v, cls)
+            v['height'] = max(v.get('height', 0), alto_minimo_vista(v, cls))
+    return agregadas, quitadas
+
+
 def agregar_atributos(doc, cls, nombres):
     """Agrega los atributos que falten (por nombre) sin tocar ni quitar los que ya tiene la clase."""
     existentes = {a.get('name') for a in cls.get('attributes', [])}
-    nuevos = [n for n in dict.fromkeys(nombres) if n not in existentes]
+    infos = {}
+    for t in nombres:
+        i = leer_miembro(t)
+        infos.setdefault(i['nombre'], i)
+    nuevos = [n for n in infos if n not in existentes]
     for n in nuevos:
-        cls.setdefault('attributes', []).append({'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']),
-                                                 'name': n, 'type': ''})
+        a = {'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']), 'name': n, 'type': ''}
+        _aplicar_miembro(doc, a, infos[n])
+        cls.setdefault('attributes', []).append(a)
     if nuevos:
         for _, v in doc.views_of(cls['_id']):
             rehacer_atributos_vista(doc, v, cls)

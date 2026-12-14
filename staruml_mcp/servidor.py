@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from . import mdj as M          # noqa: E402
+from . import proyecto as PR     # noqa: E402
 from . import render as R       # noqa: E402
 from . import codigo as C      # noqa: E402
 from . import programa as P     # noqa: E402
@@ -541,6 +542,42 @@ def t_respaldar(a):
     return {'respaldo': M.backup_file(os.path.abspath(os.path.expanduser(a['archivo'])), a.get('carpeta'))}
 
 
+@tool('mdj_proyecto_crear', 'Crea un archivo .mdj nuevo como File > New de StarUML: el proyecto con un modelo "Model" y '
+      'su diagrama de clases "Main" y, con perfil (default true), el perfil estandar de UML que StarUML agrega para '
+      'boundary, control y entity. Con vistas_4_1 en lugar de "Model" crea los modelos Use Case View, Logical View, '
+      'Component View y Deployment View, cada uno con su diagrama. No sobrescribe un archivo que ya existe.',
+      obj({'archivo': ARCHIVO, 'nombre': S(description='Nombre del proyecto (default: el del archivo)'),
+           'perfil': B(description='Agregar el perfil estandar (default true)'),
+           'vistas_4_1': B(description='Modelos de las vistas 4+1 en lugar de "Model" (default false)')}, ['archivo']),
+      rw('Crear proyecto'))
+def t_proyecto_crear(a):
+    archivo = os.path.abspath(os.path.expanduser(a['archivo']))
+    if not archivo.lower().endswith('.mdj'):
+        raise M.MdjError('El archivo debe terminar en .mdj')
+    if os.path.exists(archivo):
+        raise M.MdjError(f'{archivo} ya existe: no se sobrescribe')
+    os.makedirs(os.path.dirname(archivo) or '.', exist_ok=True)
+    nombre = a.get('nombre') or os.path.splitext(os.path.basename(archivo))[0]
+    nid = P._nuevo_id
+    p = PR.proyecto_nuevo(nombre, nid, perfil=a.get('perfil') is not False)
+    if a.get('vistas_4_1'):
+        modelos = []
+        for vista, tipo in (('Use Case View', 'UMLUseCaseDiagram'), ('Logical View', 'UMLClassDiagram'),
+                            ('Component View', 'UMLComponentDiagram'), ('Deployment View', 'UMLDeploymentDiagram')):
+            mid = nid()
+            modelos.append({'_type': 'UMLModel', '_id': mid, '_parent': M.ref(p['_id']), 'name': vista,
+                            'ownedElements': [{'_type': tipo, '_id': nid(), '_parent': M.ref(mid), 'name': vista,
+                                               **({} if modelos else {'defaultDiagram': True})}]})
+        p['ownedElements'] = [o for o in p['ownedElements'] if o['_type'] != 'UMLModel'] + modelos
+    with open(archivo, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(p, f, ensure_ascii=False, indent='\t')
+    doc = M.Doc(archivo)
+    return {'archivo': archivo, 'proyecto': p['_id'], 'perfil': a.get('perfil') is not False,
+            'diagramas': [{'nombre': d.get('name'), 'id': d['_id'], 'tipo': d['_type']} for d in doc.diagrams()
+                          if d['_type'] != 'UMLProfileDiagram'],
+            'integridad': {k: v for k, v in M.validar(doc, oose=False).items() if k.startswith('n_')}}
+
+
 @tool('mdj_clase_crear', 'Crea una clase (estereotipo boundary, control, entity o ninguno) o un actor (estereotipo actor) '
       'en un paquete, con atributos (no para boundary, control ni actores) y documentacion. Falla si en ese paquete ya '
       'hay una clase con ese nombre (o un actor, si se crea un actor). Para dibujarla usa mdj_vista_agregar.',
@@ -565,7 +602,10 @@ def t_clase_crear(a):
     doc.reindex()
     if a.get('atributos'):
         M.set_atributos(doc, c, a['atributos'])
-    return escribir(doc, a, {'clase': c['_id']})
+    extra = {'clase': c['_id']}
+    if getattr(doc, 'perfil_agregado', False):
+        extra['perfil_agregado'] = 'El proyecto no tenia el perfil estandar de UML: se agrego, como lo hace StarUML'
+    return escribir(doc, a, extra)
 
 
 @tool('mdj_paquete_crear', 'Crea un paquete dentro del modelo raiz (o dentro del modelo o paquete indicado). Falla si '
@@ -801,8 +841,16 @@ def t_documentacion(a):
     return escribir(doc, a)
 
 
+MIEMBRO_ATRIBUTO = ('Cada atributo es su nombre o su texto UML: visibilidad (+ - # ~), nombre, ": Tipo", '
+                    '"[multiplicidad]", "= valor" y {static} o {readOnly}; p. ej. "-idUnidad: Long" o '
+                    '"-instance: EquipoBO {static}". Un tipo que es una clase, interfaz o enumeracion del modelo (una '
+                    'sola con ese nombre) queda como referencia a ella; lo que no se escriba de uno que ya existe se '
+                    'queda como estaba.')
+
+
 @tool('mdj_atributos', 'Deja la lista de atributos de una clase exactamente como se indica (conserva los ids de los que ya '
-      'existian, crea los nuevos, quita los que sobran) y rehace el compartimento de atributos en todas sus vistas.',
+      'existian, crea los nuevos, quita los que sobran) y rehace el compartimento de atributos en todas sus vistas. '
+      + MIEMBRO_ATRIBUTO,
       obj({'archivo': ARCHIVO, 'clase': S(), 'atributos': {'type': 'array', 'items': {'type': 'string'}},
            'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'clase', 'atributos']), rw('Atributos', destructive=True))
 def t_atributos(a):
@@ -812,6 +860,26 @@ def t_atributos(a):
         raise M.MdjError('Boundary y control van sin atributos')
     quitados = M.set_atributos(doc, c, a['atributos'])
     return escribir(doc, a, {'quitados': quitados})
+
+
+@tool('mdj_operaciones', 'Pone las operaciones (metodos) de una clase o interfaz desde su texto UML: visibilidad '
+      '(+ - # ~), nombre, parametros "(nombre: Tipo, otro: Tipo[*])", ": Retorno" y {static}, {abstract} o {query}; '
+      'p. ej. "+buscarUnidades(estado: String, nombreEquipo: String): List<UnidadDTO>" o "+getInstance(): EquipoBO '
+      '{static}". modo exacto (default) deja solo esas; agregar solo agrega las que falten. Una que ya existe (mismo '
+      'nombre y tipos) conserva su id. Rehace el compartimento de operaciones en todas sus vistas. En analisis, '
+      'boundary y actores no llevan metodos.',
+      obj({'archivo': ARCHIVO, 'clase': S(description='Clase o interfaz (id, nombre, Tipo:Nombre o ruta)'),
+           'operaciones': {'type': 'array', 'items': {'type': 'string'}},
+           'modo': S(enum=['exacto', 'agregar'], description='exacto (default) o agregar'),
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'clase', 'operaciones']),
+      rw('Operaciones', destructive=True))
+def t_operaciones(a):
+    doc = M.Doc(a['archivo'])
+    c = doc.find(a['clase'], types=('UMLClass', 'UMLInterface', 'UMLEnumeration', 'UMLDataType', 'UMLComponent'))
+    if doc.kind(c) in ('boundary', 'actor') and a['operaciones'] and not M.en_diseno(doc, c['_id']):
+        raise M.MdjError('En analisis las boundary y los actores van sin metodos')
+    agregadas, quitadas = M.set_operaciones(doc, c, a['operaciones'], exacto=(a.get('modo') or 'exacto') == 'exacto')
+    return escribir(doc, a, {'agregadas': agregadas, 'quitadas': quitadas})
 
 
 EXTREMOS_ASOCIACION = ('UMLClass', 'UMLActor', 'UMLInterface')
@@ -992,6 +1060,29 @@ def t_nota(a):
     dg = doc.diagram(a['diagrama'])
     nv = M.nota(doc, dg, a['texto'], a['x'], a['y'], a['ancho'], a.get('alto'), a.get('vista'))
     return escribir(doc, a, {'vista': nv['_id'], 'alto': nv['height']})
+
+
+@tool('mdj_fragmento', 'Encierra mensajes de un diagrama de secuencia en un fragmento combinado (loop, opt, alt, break, '
+      'par...) con su guarda: desde y hasta son los numeros de los mensajes (los de mdj_secuencia). Un operando por '
+      'guarda; con alt, la segunda suele ser "else". En analisis el curso solo usa loop (los demas los marca '
+      'mdj_validar); en diseno se permiten todos. Hazlo despues de mdj_secuencia_generar, que rehace los mensajes.',
+      obj({'archivo': ARCHIVO, 'diagrama': S(), 'operador': S(enum=list(U.OPERADORES)),
+           'desde': N(description='Numero del primer mensaje que encierra'),
+           'hasta': N(description='Numero del ultimo mensaje que encierra'),
+           'nombre': S(description='Nombre del fragmento (opcional)'),
+           'guardas': {'type': 'array', 'items': S(), 'description': 'Una por operando, p. ej. ["por cada unidad"] o '
+                                                                     '["hay danios", "else"]'},
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'diagrama', 'operador', 'desde', 'hasta']),
+      rw('Fragmento'))
+def t_fragmento(a):
+    doc = M.Doc(a['archivo'])
+    for k in ('desde', 'hasta'):
+        if not float(a[k]).is_integer():
+            raise M.MdjError(f'"{k}" es el numero de un mensaje')
+    r = U.fragmento(doc, a['diagrama'], a['operador'], int(a['desde']), int(a['hasta']), a.get('nombre') or '',
+                    a.get('guardas') or [])
+    r['fragmentos_marcados'] = [x for x in M.reglas_oose(doc, 'control_entidad')['problemas'] if 'fragmento' in x]
+    return escribir(doc, a, r)
 
 
 @tool('mdj_secuencia_generar', 'Rehace por completo un diagrama de secuencia a partir de la lista de lifelines y mensajes, '
