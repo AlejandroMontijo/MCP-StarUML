@@ -551,3 +551,22 @@ def test_robustez_con_metodos_se_acomoda_con_ellos(vacio):
                         a['top'] < b['top'] + b['height'] and b['top'] < a['top'] + a['height'])
     # Cliente no tiene metodos: sigue sin compartimento de operaciones
     assert not M.muestra_compartimentos(cajas['Cliente'])[1]
+
+
+def test_vista_opciones_respeta_el_alto_que_da_staruml_sin_icono(vacio):
+    # como los DTO del CU-02: la vista llega con el alto de StarUML y al mostrar sus atributos no gana los 40 del icono
+    ok(tool('mdj_clase_crear', archivo=vacio, paquete='Analisis', nombre='EquipoDTO',
+            atributos=['-id: Long', '-nombre: String', '-estado: String']))
+    ok(tool('mdj_elemento_crear', archivo=vacio, tipo='UMLInterface', nombre='ISubsistema', dentro_de='Analisis'))
+    ok(tool('mdj_operaciones', archivo=vacio, clase='ISubsistema', operaciones=['+registrar()', '+consultar()']))
+    dg = _diagrama(vacio, 'DTO')
+    ok(tool('mdj_vista_agregar', archivo=vacio, diagrama=dg, elemento='EquipoDTO', x=40, y=40, ancho=124, alto=78))
+    ok(tool('mdj_vista_agregar', archivo=vacio, diagrama=dg, elemento='ISubsistema', x=300, y=40, ancho=238, alto=49))
+    ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['EquipoDTO'], diagrama='DTO', mostrar_atributos=True,
+            mostrar_operaciones=False, notacion='label'))
+    ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['ISubsistema'], diagrama='DTO', mostrar_atributos=False,
+            mostrar_operaciones=False, notacion='icon'))
+    doc = M.Doc(vacio)
+    cajas = {doc.name_of(v['model']['$ref']): v for v in doc.diagram('DTO')['ownedViews'] if v.get('model')}
+    assert cajas['EquipoDTO']['height'] == 78 == 25 + 15 * 3 + 8
+    assert cajas['ISubsistema']['height'] == 49  # la bola (24) y el nombre (25)

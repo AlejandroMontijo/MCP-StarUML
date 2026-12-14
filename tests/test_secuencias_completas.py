@@ -294,3 +294,66 @@ def test_mensaje_sin_argumentos_no_guarda_arguments(tmp_path):
     doc = M.Doc(p)
     m = M.interaction_of(doc, doc.diagram('Registrar'))['messages'][2]
     assert doc.ids[m['signature']['$ref']]['name'] == 'revisar' and 'arguments' not in m
+
+
+MS_ERROR = [{'de': 'f', 'a': 'i', 'nombre': 'registrar(pendientes)'},
+            {'de': 'i', 'a': 'g', 'nombre': 'registrar(pendientes)'},
+            {'de': 'g', 'a': 't', 'nombre': 'registrarTrabajo(detalle)'},
+            {'de': 't', 'a': 'g', 'nombre': 'ok', 'reply': True},
+            {'de': 'g', 'a': 'i', 'nombre': 'NegocioException', 'reply': True},   # 5: rama de error
+            {'de': 'i', 'a': 'f', 'nombre': 'NegocioException', 'reply': True},
+            {'de': 'g', 'a': 'g', 'nombre': 'revisar()'},                         # 7: rama else
+            {'de': 'g', 'a': 'i', 'nombre': 'true', 'reply': True},
+            {'de': 'i', 'a': 'f', 'nombre': 'true', 'reply': True}]
+ALT_ERROR = {'operador': 'alt', 'desde': 5, 'hasta': 9,
+             'operandos': [{'guarda': 'sin mantenimiento abierto', 'desde': 5}, {'guarda': 'else', 'desde': 7}]}
+
+
+def test_alt_que_solo_regresa_a_la_pantalla_empieza_a_su_derecha_como_en_staruml(tmp_path):
+    # como guardarTrabajo del CU-02: dentro del alt la pantalla (a la izquierda) solo recibe respuestas
+    p = _modelo(tmp_path)
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS_ERROR,
+            fragmentos=[ALT_ERROR]))
+    doc = M.Doc(p)
+    f = _centros(doc)['FrmRegistro']
+    fv = _vistas(doc, 'UMLCombinedFragmentView')[0]
+    assert fv['left'] == round(f + 10)  # StarUML: 10 a la derecha del centro de quien solo llama
+    comp = doc.ids[fv['operandCompartment']['$ref']]
+    assert comp['top'] == fv['top'] + 23
+    # cada operando trae su guarda donde la pone StarUML
+    for ov, g in zip(comp['subViews'], ['sin mantenimiento abierto', 'else']):
+        lab = doc.ids[ov['guardLabel']['$ref']]
+        assert (lab['text'], lab['left'], lab['top']) == (f'[{g}]', ov['left'] + 20, ov['top'] + 15)
+    v = ok(tool('mdj_validar', archivo=p))
+    assert (v['n_colgantes'], v['metamodelo']) == (0, [])
+
+
+def test_guarda_no_se_encima_con_la_etiqueta_de_un_mensaje_hacia_la_derecha(tmp_path):
+    p = _modelo(tmp_path)
+    loop = {'operador': 'loop', 'desde': 3, 'hasta': 4, 'guarda': 'por cada detalle atendido del mantenimiento'}
+    _generar(p, fragmentos=[loop])
+    doc = M.Doc(p)
+    fv = _vistas(doc, 'UMLCombinedFragmentView')[0]
+    ov = doc.ids[fv['operandCompartment']['$ref']]['subViews'][0]
+    lab = doc.ids[ov['guardLabel']['$ref']]
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    m3 = next(v for v in _vistas(doc, 'UMLSeqMessageView') if v['model']['$ref'] == it['messages'][2]['_id'])
+    etq = doc.ids[m3['nameLabel']['$ref']]
+    se_cruzan_en_x = lab['left'] < etq['left'] + etq['width'] and etq['left'] < lab['left'] + lab['width']
+    assert not se_cruzan_en_x or lab['top'] + lab['height'] + 3 <= etq['top']
+
+
+def test_nota_dentro_de_un_fragmento_queda_dentro_de_su_borde_y_cruza_pocas_lineas(tmp_path):
+    p = _modelo(tmp_path)
+    loop = {'operador': 'loop', 'desde': 3, 'hasta': 6, 'guarda': 'por cada detalle'}
+    ancha = 'Una nota ancha que no deberia cruzar varias lineas de vida si hay un hueco donde quepa mejor'
+    _generar(p, fragmentos=[loop], notas=[{'texto': 'Por cada detalle se registra el trabajo.', 'antes': 4, 'ancho': 160},
+                                          {'texto': ancha, 'antes': 7, 'ancho': 300}])
+    doc = M.Doc(p)
+    fv = _vistas(doc, 'UMLCombinedFragmentView')[0]
+    nv = {v['text']: v for v in _vistas(doc, 'UMLNoteView')}
+    n = nv['Por cada detalle se registra el trabajo.']
+    assert n['left'] >= fv['left'] + 10 and fv['top'] < n['top'] < fv['top'] + fv['height']
+    centros = _centros(doc).values()
+    cruza = [c for c in centros if nv[ancha]['left'] < c < nv[ancha]['left'] + nv[ancha]['width']]
+    assert len(cruza) <= 1

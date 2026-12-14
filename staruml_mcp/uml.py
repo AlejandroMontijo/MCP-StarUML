@@ -2873,9 +2873,17 @@ def dibujar_fragmento(doc, dg, operador, nombre, izq, arriba, der, abajo, operan
             o['guard'] = g
         else:
             o.pop('guard', None)
-        vistas.append({'_type': 'UMLInteractionOperandView', '_id': doc.new_id(), '_parent': M.ref(comp['_id']),
-                       'model': M.ref(o['_id']), 'font': 'Arial;13;0', 'parentStyle': True,
-                       'left': izq, 'top': y0, 'width': der - izq, 'height': y1 - y0})
+        ov = {'_type': 'UMLInteractionOperandView', '_id': doc.new_id(), '_parent': M.ref(comp['_id']),
+              'model': M.ref(o['_id']), 'font': 'Arial;13;0', 'parentStyle': True,
+              'left': izq, 'top': y0, 'width': der - izq, 'height': y1 - y0}
+        if g:  # como la guarda StarUML: 20 a la derecha del borde y 15 abajo de la linea del operando
+            texto = f'[{g}]'
+            lab = {'_type': 'LabelView', '_id': doc.new_id(), '_parent': M.ref(ov['_id']), 'font': 'Arial;13;0',
+                   'parentStyle': True, 'left': izq + 20, 'top': y0 + 15, 'width': round(M.ancho13(texto), 2),
+                   'height': 13, 'text': texto}
+            ov['subViews'] = [lab]
+            ov['guardLabel'] = M.ref(lab['_id'])
+        vistas.append(ov)
     comp.update({'subViews': vistas, 'left': izq, 'top': operandos[0][1], 'width': der - izq,
                  'height': operandos[-1][2] - operandos[0][1]})
     doc.reindex()

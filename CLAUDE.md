@@ -447,6 +447,16 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
     con `mostrar_operaciones` mide y acomoda con los métodos.
   - Pendiente: `mdj_vista_agregar` no respeta el primer tramo de una línea (90 en el CU-02); los tipos escritos que
     son una clase del modelo quedan como referencia (el original los guarda como texto: a propósito).
+- Cuarta vuelta, medidas tomadas del CU-02 real exportado con StarUML 8.1:
+  - Fragmento: el compartimento empieza 23 abajo del borde y la guarda va en (left + 20, top + 15); ahora se guarda
+    como `guardLabel` del operando. Al primer mensaje de un operando se deja 50 si su etiqueta va arriba (hacia la
+    derecha) y 32 si va abajo; la guarda del loop de cu_2_FB se encimaba con la etiqueta del 19.
+  - La lifeline de la izquierda que solo llama y recibe respuestas se busca entre origen y destino
+    (`_izquierda_que_solo_llama`): en guardarTrabajo el control solo recibe respuestas dentro del alt y no se veía. El
+    fragmento empieza en su centro + 10, como en StarUML.
+  - Notas: dentro de un fragmento quedan dentro de su borde; las anchas buscan el lugar que cruce menos lineas de vida
+    sin tapar activaciones (`_x_nota`).
+  - Altos: `rehacer_atributos_vista` usaba la fórmula de íconos (DTO +40); una interfaz con ícono mide 24 + 25.
 
 ## 4. Convenciones y Reglas Inquebrantables
 
