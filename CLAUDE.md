@@ -37,7 +37,7 @@ MCP StarUML/
 │   └── catalogo.md        # Catálogo de diagramas y símbolos con secciones de UML 2.5.1 (generado)
 ├── herramientas/          # Scripts que regeneran datos/ y docs/catalogo.md, y la extensión de StarUML que dibuja la referencia
 ├── tests/                 # Pruebas pytest con modelos .mdj sintéticos (apoyo.py arma los modelos; conftest.py los aísla)
-├── .github/workflows/     # CI: ruff y pytest en macOS, Linux y Windows con Python 3.9 y 3.12 en cada PR y push a main
+├── .github/workflows/     # CI: ruff y pytest en macOS (3.12), Linux y Windows (3.9 y 3.12) en cada PR y push a main
 ├── README.md              # Uso: instalación, herramientas, seguridad, variables de entorno
 ├── CLAUDE.md              # Este archivo
 └── .gitignore             # Ignora scratch/, pruebas/, respaldos/, salidas/, referencias/ y .pytest_cache/
@@ -459,7 +459,8 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   - Altos: `rehacer_atributos_vista` usaba la fórmula de íconos (DTO +40); una interfaz con ícono mide 24 + 25.
 - CI: los trabajos de macOS se cancelaban a los 15 min sin runner ("not acquired by Runner", cupo de macOS arm64 de
   GitHub), sobre todo porque cada commit de una rama con PR corría dos veces (push y pull_request). Ahora push solo
-  corre en main, cada PR una vez, y un commit nuevo cancela la corrida anterior (`concurrency`).
+  corre en main, cada PR una vez, y un commit nuevo cancela la corrida anterior (`concurrency`). macOS corre solo con
+  Python 3.12 (3.9 se prueba en Linux y Windows): un solo trabajo de macOS por commit.
 
 ## 4. Convenciones y Reglas Inquebrantables
 
