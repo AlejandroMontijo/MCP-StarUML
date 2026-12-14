@@ -22,7 +22,7 @@ Con él se puede:
 
 - **Python 3.9** o superior.
 - **StarUML** 7 u 8, para exportar y ver diagramas. Se busca en `STARUML_MCP_STARUML_BIN`, en las rutas de instalación
-  de macOS (`~/Applications`, `/Applications`) y en un `.dmg` montado (`/Volumes/StarUML 8.1.0/StarUML.app`: la 8 se
+  de macOS (`~/Applications`, `/Applications`, también con otro nombre como `StarUML 2.app`) y en un `.dmg` montado (`/Volumes/StarUML 8.1.0/StarUML.app`: la 8 se
   puede usar sin instalarla), Windows (`Program Files`, `%LOCALAPPDATA%\Programs`) y Linux (`/opt/StarUML`), y como
   `staruml` en el `PATH`. En macOS, si hay varias, gana la versión más nueva.
 - **Chrome, Chromium o Edge** (opcional), para convertir SVG a PNG y recortar zonas.
@@ -96,7 +96,7 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
 | `staruml_vivo_info` | lectura | Archivo abierto, si tiene cambios sin guardar, versión, el diagrama que está en pantalla y todos los diagramas con su id. |
-| `staruml_vivo_imagen` | cambia | PNG de un diagrama (por id o nombre; sin él, el que está en pantalla) tal como se ve en StarUML, con lo que no se ha guardado, reducido a `max_lado` (1600 por omisión) con Chrome. Con `salida` guarda una copia `.png`. |
+| `staruml_vivo_imagen` | cambia | PNG de un diagrama (por id o nombre; sin él, el que está en pantalla) tal como se ve en StarUML, con lo que no se ha guardado, reducido a `max_lado` (1600 por omisión) y sobre el fondo del tema de StarUML (claro u oscuro) con Chrome. Con `salida` guarda una copia `.png`. |
 | `staruml_vivo_script` | cambia | Ejecuta JavaScript en StarUML (Script Console) y devuelve el resultado y la consola. Lo que cambie con `app.engine` o `app.factory` se puede deshacer en StarUML y queda sin guardar hasta que el usuario guarde. |
 
 ### Código
@@ -113,13 +113,15 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
 | `mdj_respaldar` | agrega | Copia el `.mdj` a la carpeta de respaldos (o a otra) y confirma que quedó idéntico. |
-| `mdj_clase_crear` | agrega | Crea una clase (boundary, control, entity o sin estereotipo) o un actor, con atributos y documentación. Falla si ya hay uno con ese nombre en el paquete. |
+| `mdj_proyecto_crear` | agrega | Crea un `.mdj` nuevo como File > New de StarUML (modelo `Model` con su diagrama `Main`, o con `vistas_4_1` los modelos Use Case, Logical, Component y Deployment View) con el perfil estándar de UML. No sobrescribe. |
+| `mdj_clase_crear` | agrega | Crea una clase (boundary, control, entity o sin estereotipo) o un actor, con atributos (`-idUnidad: Long`) y documentación. Falla si ya hay uno con ese nombre en el paquete. Si el proyecto no tiene el perfil estándar, lo agrega al crear la primera clase de robustez. |
 | `mdj_paquete_crear` | agrega | Crea un paquete. Falla si ya hay uno con ese nombre en el mismo lugar. |
 | `mdj_elemento_crear` | agrega | Crea un elemento de cualquier tipo de StarUML sin dibujarlo (nodo, componente, estado, acción, requisito, entidad ERD...). |
 | `mdj_relacion_crear` | agrega | Crea una relación de cualquier tipo entre dos elementos sin dibujarla. |
 | `mdj_asociacion_crear` | agrega | Crea una asociación entre clases, actores o interfaces, con multiplicidades, roles y navegabilidad. |
 | `mdj_asociacion_editar` | cambia | Cambia multiplicidad, rol, navegabilidad o la clase de un extremo de una asociación. |
-| `mdj_atributos` | cambia | Deja los atributos de una clase exactamente como se indican (conserva los que ya estaban y quita los que sobran). |
+| `mdj_atributos` | cambia | Deja los atributos de una clase exactamente como se indican (conserva los que ya estaban y quita los que sobran). Cada uno es su nombre o su texto UML: `-nombre: String [0..*] = "x" {static}`. |
+| `mdj_operaciones` | cambia | Pone las operaciones de una clase o interfaz desde su texto UML (`+buscarUnidades(estado: String): List<UnidadDTO>`, `+getInstance(): EquipoBO {static}`). `exacto` deja solo esas; `agregar` solo agrega. Las que ya existían conservan su id. |
 | `mdj_documentacion` | cambia | Pone el texto de documentación de un elemento. |
 | `mdj_renombrar` | cambia | Cambia el nombre de un elemento y el texto en todas sus vistas. |
 | `mdj_borrar` | cambia | Borra un elemento con lo que contiene, sus relaciones y todas sus vistas, también atributos y operaciones. |
@@ -136,6 +138,7 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 | `mdj_linea_etiqueta` | cambia | Mueve una etiqueta de una línea (multiplicidad, rol o nombre) sin tocar la línea. |
 | `mdj_nota` | cambia | Crea una nota o edita una existente; el alto se calcula según el texto. |
 | `mdj_diagrama_generar` | agrega | Dibuja un diagrama completo de cualquier tipo a partir de listas de elementos y relaciones, con acomodo por capas o de secuencia. Las líneas se rutean para no cruzar cajas; las que no lo logran se listan en `lineas_que_cruzan_cajas`. Las que llegan por arriba a un actor, un artefacto o una interfaz de bola entran sobre su dibujo. |
+| `mdj_fragmento` | agrega | Encierra los mensajes desde..hasta de una secuencia en un fragmento combinado (loop, opt, alt...) con una guarda por operando. En análisis el curso solo usa loop: lo demás lo marca `mdj_validar`. |
 | `mdj_secuencia_generar` | cambia | Rehace un diagrama de secuencia desde la lista de lifelines y mensajes: activaciones, espaciado y separación según el texto de los mensajes. Cada clave tiene su propia lifeline aunque se repita el tipo. También rehace las que StarUML guarda dentro de un subsistema o una clase (sin colaboración). Con `metodos` la revisión OOSE de la respuesta usa el mismo criterio que `mdj_validar`. En una secuencia de análisis la respuesta trae también la revisión del flujo (`flujo`: pantallas a la vista y alterno desde el desvío, como `mdj_secuencia_revisar`). |
 | `mdj_robustez_generar` | cambia | Dibuja el diagrama de análisis (robustez) de un caso de uso: actores a la izquierda (uno `secundario`, como un servicio de correo, recibe la flecha), pantallas en columna con su nota debajo, un control y el modelo de dominio por capas con su herencia. Reusa los elementos y asociaciones que ya existen; en una asociación reusada solo cambia lo que se pide. Si se le pasan atributos de una entidad que ya existe, la deja con esos. Cada caja (pantallas, control y entidades) se mide con lo que muestra su vista: si copia el estilo de una que muestra las operaciones, también con las suyas. Acepta `metodos` como `mdj_validar`. |
 
@@ -174,6 +177,8 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 | `STARUML_MCP_API` | `1` | `0` apaga el modo en vivo: el MCP no le habla a StarUML abierto. |
 | `STARUML_MCP_API_PORT` | `58321` | Puerto de la API de StarUML, si se cambió en sus preferencias. |
 | `STARUML_MCP_API_TIMEOUT` | `60` | Segundos máximos de una llamada a la API de StarUML. |
+| `STARUML_MCP_TEMA` | el del sistema | `claro` u `oscuro`: fondo que se le pone a la imagen en vivo (StarUML la da sin fondo y con los colores de su tema). |
+| `STARUML_MCP_VIVO_ESTADO` | `staruml_mcp_vivo.json` en la carpeta temporal | Dónde recuerda el MCP qué modelo cargó en StarUML, para reconocerlo desde otra sesión. |
 
 Las rutas relativas de `salida`, `carpeta`, `carpeta_salida` y `ruta_codigo` se toman desde la carpeta del `.mdj`.
 

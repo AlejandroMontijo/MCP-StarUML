@@ -390,6 +390,26 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   básico la abre y pide la nota del paso de donde sale.
 - `tipo_de_flujo` normaliza a NFC: "básico" con el acento aparte (macOS) no se reconocía como flujo básico.
 - Lo cubre `tests/test_rutas_y_alternos.py` (fallan sin estos cambios).
+- Prueba con StarUML real en la Mac del dueño (14 dic, con su CU-02 como modelo real: 551 pasan) y reconstrucción
+  del CU-02 solo con el MCP. Lo que impedía armar un modelo desde cero:
+  - `mdj_proyecto_crear` (nuevo): proyecto como File > New, con el perfil estándar (`staruml_mcp/proyecto.py`: los 36
+    estereotipos, metaclases y extensiones de `UMLStandardProfile.mfj` de StarUML 7/8, ids nuevos en cada proyecto,
+    diagramas de perfil sin vistas). `Doc.stereotype_id` agrega el perfil si falta y se pide boundary/control/entity
+    (antes: "No hay estereotipo boundary en el perfil").
+  - `mdj_operaciones` (nuevo) y miembros escritos como en UML (`leer_miembro`): `-idUnidad: Long`,
+    `+getInstance(): EquipoBO {static}`. Antes "idLibro: Long" quedaba como nombre con tipo vacío. Un tipo que es una
+    sola clase/interfaz/enumeración del modelo queda como referencia (`tipo_de_texto`).
+  - `mdj_fragmento` (nuevo): `mdj_dibujar` creaba el Combined Fragment con `seq` y no había forma de cambiarlo.
+- Secuencias de diseño: los argumentos de quien empieza la secuencia (nadie lo llamó: le llegan de la vista) no se
+  revisan, y la variable de un loop sale de su guarda (`coherencia`, revisión 4).
+- `staruml_cli` busca `StarUML*.app` (la 8.1 instalada junto a la 7 queda como "StarUML 2.app").
+- Imagen en vivo: StarUML 8.1 la da sin fondo y con los colores de su tema; en el oscuro, sobre blanco solo se veían
+  notas y multiplicidades. `reducir_png` la pone sobre el fondo del tema (`tema_oscuro`: `AppleInterfaceStyle`, o
+  `STARUML_MCP_TEMA`).
+- Tras `loadFromJson` StarUML queda sin archivo; otro proceso del MCP decía "otro archivo (sin guardar)". El recuerdo
+  de lo cargado se guarda también en `STARUML_MCP_VIVO_ESTADO` y el error, cuando no hay recuerdo, explica el caso.
+- No se quita la marca UNREGISTERED de los PNG de la 7 sin licencia: es la licencia de StarUML.
+- Lo cubren `tests/test_desde_cero.py`, y nuevas pruebas en `test_staruml8.py` y `test_vivo.py`.
 
 ## 4. Convenciones y Reglas Inquebrantables
 
