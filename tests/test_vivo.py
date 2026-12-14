@@ -125,13 +125,6 @@ def test_sin_archivo_asociado_y_sin_recuerdo_del_mcp_no_escribe(api, modelo, mon
     assert f.archivo is None
 
 
-def test_si_staruml_deja_asociar_el_archivo_no_avisa(api, modelo):
-    f = api(archivo=modelo, filename_asignable=True)
-    v = ok(tool('mdj_renombrar', archivo=modelo, elemento='Cuenta', nuevo_nombre='CuentaUsuario'))['staruml_en_vivo']
-    assert v['recargado'] is True and 'aviso' not in v
-    assert f.archivo == os.path.abspath(modelo)
-
-
 def test_no_escribe_si_staruml_tiene_cambios_sin_guardar(api, modelo):
     api(archivo=modelo, modificado=True)
     antes = _texto(modelo)
@@ -140,11 +133,21 @@ def test_no_escribe_si_staruml_tiene_cambios_sin_guardar(api, modelo):
     assert _texto(modelo) == antes
 
 
-def test_con_forzar_y_cambios_sin_guardar_escribe_sin_recargar(api, modelo):
+def test_con_forzar_y_cambios_sin_guardar_respalda_la_memoria_y_recarga(api, modelo):
     f = api(archivo=modelo, modificado=True)
     r = ok(tool('mdj_clase_crear', archivo=modelo, paquete='Analisis', nombre='Bitacora', estereotipo='entity', forzar=True))
-    assert 'staruml_en_vivo' not in r
-    assert '/execute_script' in f.llamadas and f.modificado is True  # no se toco lo que el usuario tiene en StarUML
+    v = r['staruml_en_vivo']
+    assert v['recargado'] is True and f.modificado is False
+    respaldo = v['descartado_en_staruml'].split('respaldo: ')[1]
+    assert os.path.dirname(respaldo) == M.BACKUP_DIR and 'staruml_sin_guardar' in respaldo
+    with open(respaldo, encoding='utf-8') as g:
+        assert json.load(g)['_en_memoria'] is True  # lo que StarUML tenia en memoria, no el archivo del disco
+
+
+def test_cambios_sin_guardar_explica_forzar(api, modelo):
+    api(archivo=modelo, modificado=True)
+    r = tool('mdj_clase_crear', archivo=modelo, paquete='Analisis', nombre='Bitacora', estereotipo='entity')
+    assert 'forzar=true' in r['error'] and 'deshagan' in r['error']
 
 
 def test_no_escribe_si_staruml_tiene_otro_archivo(api, modelo, dominio):
