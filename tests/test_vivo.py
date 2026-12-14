@@ -99,10 +99,37 @@ def test_script_con_error_y_consola(api, modelo):
 def test_escribe_y_staruml_recarga_el_archivo(api, modelo):
     f = api(archivo=modelo)
     r = ok(tool('mdj_clase_crear', archivo=modelo, paquete='Analisis', nombre='Bitacora', estereotipo='entity'))
-    assert r['staruml_en_vivo']['recargado'] is True
-    assert r['staruml_en_vivo']['metodo'] == 'project:open'
+    v = r['staruml_en_vivo']
+    assert v['recargado'] is True and v['metodo'] == 'loadFromJson'
     assert 'Bitacora' in _texto(modelo)
     assert '"Bitacora"' in json.dumps(f.modelo, ensure_ascii=False)  # StarUML tiene lo que se escribio
+    assert not f.selector_abierto  # nunca project:open: en StarUML 8.1 abre su selector y cuelga la API
+    assert 'Save As' in v['aviso']  # StarUML quedo sin archivo asociado y se avisa
+
+
+def test_despues_de_recargar_se_puede_seguir_escribiendo(api, modelo):
+    f = api(archivo=modelo)
+    ok(tool('mdj_clase_crear', archivo=modelo, paquete='Analisis', nombre='Bitacora', estereotipo='entity'))
+    assert f.archivo is None  # StarUML 8.1 deja el proyecto sin archivo tras loadFromJson
+    r = ok(tool('mdj_renombrar', archivo=modelo, elemento='Bitacora', nuevo_nombre='Historial'))
+    assert r['staruml_en_vivo']['recargado'] is True
+    assert '"Historial"' in json.dumps(f.modelo, ensure_ascii=False)
+
+
+def test_sin_archivo_asociado_y_sin_recuerdo_del_mcp_no_escribe(api, modelo, monkeypatch):
+    f = api(archivo=modelo)
+    ok(tool('mdj_clase_crear', archivo=modelo, paquete='Analisis', nombre='Bitacora', estereotipo='entity'))
+    monkeypatch.setattr(V, '_cargado', {})  # otro proceso del MCP: no sabe que cargo ese modelo
+    r = tool('mdj_renombrar', archivo=modelo, elemento='Bitacora', nuevo_nombre='Historial')
+    assert 'otro archivo (sin guardar)' in r['error']
+    assert f.archivo is None
+
+
+def test_si_staruml_deja_asociar_el_archivo_no_avisa(api, modelo):
+    f = api(archivo=modelo, filename_asignable=True)
+    v = ok(tool('mdj_renombrar', archivo=modelo, elemento='Cuenta', nuevo_nombre='CuentaUsuario'))['staruml_en_vivo']
+    assert v['recargado'] is True and 'aviso' not in v
+    assert f.archivo == os.path.abspath(modelo)
 
 
 def test_no_escribe_si_staruml_tiene_cambios_sin_guardar(api, modelo):
@@ -143,15 +170,6 @@ def test_salida_a_otro_archivo_no_recarga(api, modelo, tmp_path):
     assert 'otro archivo' in r['error']  # StarUML tiene abierto el original, no la copia
     assert not os.path.exists(otro)
     assert f.archivo == os.path.abspath(modelo)
-
-
-def test_recarga_con_load_from_json_si_no_hay_project_open(api, modelo):
-    f = api(archivo=modelo, con_project_open=False)
-    r = ok(tool('mdj_renombrar', archivo=modelo, elemento='Cuenta', nuevo_nombre='CuentaUsuario'))
-    v = r['staruml_en_vivo']
-    assert v['recargado'] is True and v['metodo'] == 'loadFromJson'
-    assert 'Cmd+S' in v['aviso']  # StarUML quedo sin el archivo asociado y se avisa
-    assert 'CuentaUsuario' in json.dumps(f.modelo, ensure_ascii=False)
 
 
 def test_avisa_si_staruml_no_cargo_todo(api, modelo, monkeypatch):
@@ -197,6 +215,16 @@ def test_vivo_imagen_del_diagrama_en_pantalla_o_por_nombre(api, modelo):
     assert info['id'] == f.diagrama_actual and info['tamano_px'] == [3, 2]
     assert ok(tool('staruml_vivo_imagen', diagrama='cu_1_FB'))['diagrama'] == 'cu_1_FB'
     assert 'no tiene un diagrama' in tool('staruml_vivo_imagen', diagrama='nada')['error']
+
+
+def test_reducir_png_grande(chrome, monkeypatch):
+    from staruml_api_falsa import png
+    monkeypatch.setattr(M, 'chrome_bin', lambda: chrome)
+    monkeypatch.setattr(R, 'chrome_bin', lambda: chrome)
+    chico, tam = R.reducir_png(png(400, 200), 100)
+    assert tam == [400, 200] and max(R._png_tamano(chico)) <= 100
+    igual, _ = R.reducir_png(png(40, 20), 100)
+    assert igual == png(40, 20)
 
 
 def test_vivo_info_lista_diagramas(api, modelo):

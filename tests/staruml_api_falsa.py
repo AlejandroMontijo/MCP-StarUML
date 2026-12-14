@@ -51,10 +51,11 @@ def _diagramas(o, res):
 
 
 class StarUMLFalso:
-    def __init__(self, archivo=None, modificado=False, con_project_open=True, version7=False):
+    def __init__(self, archivo=None, modificado=False, filename_asignable=False, version7=False):
         self.archivo = os.path.abspath(archivo) if archivo else None
         self.modificado = modificado
-        self.con_project_open = con_project_open
+        self.filename_asignable = filename_asignable  # StarUML 8.1 real: no se sabe; por omision se queda en null
+        self.selector_abierto = False                 # project:open abre el selector de archivos (8.1)
         self.version7 = version7
         self.modelo = None           # JSON cargado
         self.diagrama_actual = None  # id
@@ -90,12 +91,14 @@ class StarUMLFalso:
         if 'diagrama_actual' in codigo and 'getFilename' in codigo:
             d = next((x for x in _diagramas(self.modelo or {}, []) if x['id'] == self.diagrama_actual), None)
             return json.dumps({'archivo': self.archivo, 'modificado': self.modificado, 'version': '8.1.0',
+                               'proyecto': (self.modelo or {}).get('_id'),
                                'diagrama_actual': d and {'id': d['id'], 'nombre': d['name'], 'tipo': d['type']}})
-        if 'indexOf("project:open")' in codigo:
-            return self.con_project_open
-        m = re.search(r'app\.commands\.execute\("project:open", (".*?")\)', codigo)
-        if m:
-            self._abrir(json.loads(m.group(1)))
+        if 'app.commands.execute("project:open"' in codigo:
+            self.selector_abierto = True  # como StarUML 8.1: ignora la ruta y abre su selector
+            return True
+        if 'app.project.filename = p' in codigo:
+            if self.filename_asignable:
+                self.archivo = json.loads(re.search(r'var p = (".*?");', codigo).group(1))
             return True
         if 'app.project.loadFromJson(' in codigo:
             datos = codigo[codigo.index('loadFromJson(') + len('loadFromJson('):codigo.rindex('); true')]
