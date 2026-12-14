@@ -276,7 +276,7 @@ def extraer_elementos_diagrama(doc, nombre_diagrama: str) -> Dict[str, Any]:
                     t = f'List<{t}>'
                 # 'tipo' es la forma comun (para comparar); 'tipo_gen' conserva long, BigDecimal, LocalDateTime... (para generar)
                 attrs.append({'nombre': a.get('name', ''), 'tipo': _normalizar_tipo(t), 'tipo_gen': _normalizar_tipo(t, True),
-                              'visibilidad': a.get('visibility', 'public')})
+                              'visibilidad': a.get('visibility', 'public'), 'estatico': bool(a.get('isStatic'))})
             metodos = []
             for op in el.get('operations', []):
                 params, ret, ret_gen = [], 'void', 'void'
@@ -289,7 +289,7 @@ def extraer_elementos_diagrama(doc, nombre_diagrama: str) -> Dict[str, Any]:
                     else:
                         params.append({'nombre': p.get('name', ''), 'tipo': _normalizar_tipo(t), 'tipo_gen': _normalizar_tipo(t, True)})
                 metodos.append({'nombre': op.get('name', ''), 'retorno': ret, 'retorno_gen': ret_gen, 'parametros': params,
-                                'visibilidad': op.get('visibility', 'public'),
+                                'visibilidad': op.get('visibility', 'public'), 'estatico': bool(op.get('isStatic')),
                                 'es_constructor': _operacion_constructor(doc, op, el.get('name', ''), ret)})
             clases[el.get('name', '')] = {
                 'id': el['_id'], 'nombre': el.get('name', ''), 'tipo': el['_type'], 'estereotipo': doc.kind(el),
@@ -1965,8 +1965,30 @@ def _tg(x: Dict[str, Any], clave: str = 'tipo') -> str:
     return x.get(f'{clave}_gen') or x.get(clave) or ('void' if clave == 'retorno' else 'Object')
 
 
+# tipos del JDK fuera de java.lang, java.util y LocalDate que se importan si el codigo los usa: los de java.math y
+# java.time, y los de Swing y AWT de una capa de presentacion (JFrame, CardLayout, ActionEvent...). No van List (choca
+# con java.util.List) ni Timer (esta en java.util y en javax.swing)
 _IMPORTS_JAVA = {'BigDecimal': 'java.math.BigDecimal', 'BigInteger': 'java.math.BigInteger',
                  'LocalDateTime': 'java.time.LocalDateTime', 'LocalTime': 'java.time.LocalTime'}
+_IMPORTS_JAVA.update({n: f'{pq}.{n}' for pq, nombres in (
+        ('javax.swing', 'AbstractButton BorderFactory BoxLayout ButtonGroup DefaultComboBoxModel DefaultListModel '
+                        'ImageIcon JButton JCheckBox JComboBox JComponent JDialog JFileChooser JFormattedTextField '
+                        'JFrame JLabel JList JMenu JMenuBar JMenuItem JOptionPane JPanel JPasswordField JProgressBar '
+                        'JRadioButton JScrollPane JSeparator JSlider JSpinner JSplitPane JTabbedPane JTable JTextArea '
+                        'JTextField JTextPane JToggleButton JToolBar JTree JWindow SwingUtilities UIManager '
+                        'WindowConstants'),
+        ('javax.swing.table', 'AbstractTableModel DefaultTableModel TableModel'),
+        ('javax.swing.event', 'ChangeEvent ChangeListener DocumentEvent DocumentListener ListSelectionEvent '
+                              'ListSelectionListener'),
+        ('java.awt', 'BorderLayout CardLayout Color Component Container Cursor Dimension FlowLayout Font Graphics '
+                     'Graphics2D GridBagConstraints GridBagLayout GridLayout Insets Toolkit'),
+        ('java.awt.event', 'ActionEvent ActionListener FocusEvent ItemEvent ItemListener KeyAdapter KeyEvent '
+                           'KeyListener MouseAdapter MouseEvent MouseListener WindowAdapter WindowEvent'))
+    for n in nombres.split()})
+
+
+_DEFECTO_JAVA = {'int': '0', 'byte': '0', 'short': '0', 'long': '0L', 'float': '0.0f', 'double': '0.0', 'char': "'\\0'",
+                 'boolean': 'false'}
 
 
 def _tipo_java(t: str, caja: bool = False) -> str:
@@ -2066,12 +2088,13 @@ def _constructores_de(c):
 
 
 def _metodos_con_interfaces(c, todas):
-    """Metodos propios (sin los constructores) mas los de las interfaces que implementa (para que el esqueleto compile)."""
+    """Metodos propios (sin los constructores) mas los de las interfaces que implementa (para que el esqueleto compile).
+    Los metodos de clase de una interfaz no se heredan: la clase no los implementa."""
     propios = [m for m in c.get('metodos', []) if not _es_constructor(m, c['nombre'])]
     metodos, nombres = list(propios), {m['nombre'] for m in propios}
     for i in c.get('interfaces', []):
         for m in todas.get(i, {}).get('metodos', []):
-            if m['nombre'] not in nombres:
+            if m['nombre'] not in nombres and not m.get('estatico'):
                 metodos.append(m)
                 nombres.add(m['nombre'])
     return metodos
@@ -2111,7 +2134,8 @@ def _metodos_unicos(metodos, lang, nombre_de, firma_de=None, ocupadas=(), campos
     return res
 
 
-def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete: str = 'modelo') -> str:
+def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete: str = 'modelo',
+                        del_modelo: frozenset = frozenset()) -> str:
     todas = todas or {}
     nom = _identificador(c['nombre'], 'pascal', 'java')
     lineas = []
@@ -2134,7 +2158,12 @@ def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete
         cab = f'public interface {nom}' + (' extends ' + ', '.join(_identificador(i, 'pascal', 'java') for i in bases) if bases else '')
         lineas.append(cab + ' {')
         for n, m, params in _metodos_unicos(c.get('metodos', []), 'java', nombre_metodo, firma):
-            lineas.append(f"    {_tipo_java(_tg(m, 'retorno'))} {n}({con_params(params)});")
+            ret = _tg(m, 'retorno')
+            if m.get('estatico'):  # un metodo de clase en una interfaz lleva cuerpo
+                lineas.append(f"    static {_tipo_java(ret)} {n}({con_params(params)}) {{" +
+                              (f" return {_DEFECTO_JAVA.get(ret, 'null')}; }}" if ret != 'void' else ' }'))
+            else:
+                lineas.append(f"    {_tipo_java(ret)} {n}({con_params(params)});")
         lineas.append('}')
     else:
         supers = [s for s in c.get('superclases', []) if s in todas]
@@ -2145,14 +2174,16 @@ def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete
         if ifaces:
             cab += ' implements ' + ', '.join(_identificador(i, 'pascal', 'java') for i in ifaces)
         lineas.append(cab + ' {')
-        campos = []
+        campos, de_clase = [], set()
         for a in c.get('atributos', []):
             n = _identificador(a['nombre'], 'camel', 'java')
             if n not in [x for x, _ in campos]:  # dos atributos con el mismo identificador no compilarian
                 campos.append((n, _tg(a)))
+                if a.get('estatico'):
+                    de_clase.add(n)
         asocs = _campos_asociacion(c, 'java', todas)
         for n, t in campos:
-            lineas.append(f'    private {_tipo_java(t)} {n};')
+            lineas.append(f'    private {"static " if n in de_clase else ""}{_tipo_java(t)} {n};')
         for n, t in asocs:
             jt = _tipo_java(t)
             lineas.append(f'    private {jt} {n}' + (' = new ArrayList<>();' if jt.startswith('List<') else ';'))
@@ -2166,27 +2197,28 @@ def _generar_clase_java(c: Dict[str, Any], todas: Dict[str, Any] = None, paquete
                 vistas.add(firma(params))
                 constructores.append(f"    {vis_java.get(m.get('visibilidad'), 'public ')}{nom}({con_params(params)}) {{}}")
         lineas += (constructores or [f'    public {nom}() {{}}']) + ['']
+        # get/set de cada campo de instancia; uno de clase (la instancia de un Singleton) no lleva: su getInstance es una
+        # operacion del modelo, de clase y con el tipo que ella diga
         accesores = set()
-        for n, t in campos + asocs:
+        for n, t in [x for x in campos if x[0] not in de_clase] + asocs:
             cap = n[0].upper() + n[1:]
             lineas.append(f'    public {_tipo_java(t)} get{cap}() {{ return this.{n}; }}')
             lineas.append(f'    public void set{cap}({_tipo_java(t)} {n}) {{ this.{n} = {n}; }}')
             lineas.append('')
             accesores |= {(f'get{cap}', 0), (f'set{cap}', 1)}
-        defecto = {'int': '0', 'byte': '0', 'short': '0', 'long': '0L', 'float': '0.0f', 'double': '0.0', 'char': "'\\0'",
-                   'boolean': 'false'}
         # los get/set del modelo que ya salen de un campo no se repiten: queda el generado, con el tipo del campo
         for n, m, params in _metodos_unicos(_metodos_con_interfaces(c, todas), 'java', nombre_metodo, firma, accesores):
             ret = _tg(m, 'retorno')
-            lineas.append(f"    public {_tipo_java(ret)} {n}({con_params(params)}) {{")
+            lineas.append(f"    public {'static ' if m.get('estatico') else ''}{_tipo_java(ret)} {n}({con_params(params)}) {{")
             if ret != 'void':
-                lineas.append(f"        return {defecto.get(ret, 'null')};")
+                lineas.append(f"        return {_DEFECTO_JAVA.get(ret, 'null')};")
             lineas += ['    }', '']
         if lineas[-1] == '':
             lineas.pop()
         lineas.append('}')
-    # imports de los tipos que no estan en java.util (solo los que se usan y no chocan con una clase del diagrama)
-    propias = {_identificador(n, 'pascal', 'java') for n in todas}
+    # imports de los tipos que no estan en java.util (solo los que se usan y no chocan con una clase del diagrama ni
+    # con otra del modelo, que el codigo puede usar aunque no este dibujada aqui)
+    propias = {_identificador(n, 'pascal', 'java') for n in todas} | set(del_modelo)
     texto = '\n'.join(lineas)
     extra = [f'import {imp};' for corto, imp in sorted(_IMPORTS_JAVA.items())
              if corto not in propias and re.search(rf'\b{corto}\b', texto)]
@@ -2398,6 +2430,9 @@ def generar_codigo_desde_diagrama(doc, nombre_diagrama: str, lenguaje: str = 'ja
     if lenguaje not in _EXT_GEN:
         raise ValueError(f"Lenguaje no soportado: {lenguaje}")
     clases = uml.get('clases', {})
+    del_modelo = frozenset(_identificador(o['name'], 'pascal', 'java') for o in doc.ids.values()
+                           if o and o.get('_type') in ('UMLClass', 'UMLInterface', 'UMLEnumeration', 'UMLDataType')
+                           and isinstance(o.get('name'), str) and o['name'].strip())
     archivos_generados = {}
     escritos, omitidos_existentes, omitidos_nombre = [], [], []
     carpeta = os.path.abspath(os.path.expanduser(carpeta_salida)) if carpeta_salida else None
@@ -2405,7 +2440,7 @@ def generar_codigo_desde_diagrama(doc, nombre_diagrama: str, lenguaje: str = 'ja
         if c.get('tipo') == 'UMLActor':
             continue  # los actores son externos al sistema
         if lenguaje == 'java':
-            codigo = _generar_clase_java(c, clases, paquete)
+            codigo = _generar_clase_java(c, clases, paquete, del_modelo)
         elif lenguaje == 'python':
             codigo = _generar_clase_python(c, clases)
         elif lenguaje == 'csharp':

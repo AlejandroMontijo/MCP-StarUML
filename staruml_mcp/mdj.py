@@ -715,6 +715,8 @@ def revisar_modelo(doc):
     los marca como error: UML002, el nombre ya esta definido). avisos: carpetas de analisis de un caso de uso sin su
     carpeta en diseno y vistas que esconden los parametros de las operaciones."""
     prob, avisos = [], []
+    roles = {o['represent']['$ref'] for o in doc.ids.values()
+             if o and o.get('_type') == 'UMLLifeline' and isinstance(o.get('represent'), dict)}
     for o in doc.ids.values():
         if not o:
             continue
@@ -724,7 +726,8 @@ def revisar_modelo(doc):
             grupos = {}
             for h in o.get(campo) or []:
                 n = h.get('name') if isinstance(h, dict) else None
-                if isinstance(n, str) and n.strip() and not es_subtipo(h.get('_type', ''), 'Relationship'):
+                if isinstance(n, str) and n.strip() and not es_subtipo(h.get('_type', ''), 'Relationship') \
+                        and h.get('_id') not in roles:  # el rol de una lifeline en un clasificador tampoco
                     grupos.setdefault((n, h.get('_type', '')), []).append(h)
             for (n, t), hs in grupos.items():
                 if len(hs) > 1:
@@ -2151,9 +2154,12 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     if dg['_type'] != 'UMLSequenceDiagram':
         raise MdjError(f'{dg.get("name")} no es un diagrama de secuencia')
     inter = interaction_of(doc, dg)
+    # los roles de las lifelines son atributos del contexto de la interaccion: la colaboracion que StarUML crea si el
+    # diagrama va en un paquete o el clasificador (subsistema, clase...) donde se creo el diagrama
     colab = doc.ids.get(doc.parent.get(inter['_id']))
-    if not colab or colab['_type'] != 'UMLCollaboration':
-        raise MdjError('La interaccion no cuelga de una colaboracion')
+    if not colab or not es_subtipo(colab['_type'], 'UMLClassifier'):
+        raise MdjError('La interaccion no cuelga de una colaboracion ni de un clasificador (clase, subsistema...): '
+                       'no hay donde poner los roles de sus lifelines')
     if not lifelines or not mensajes:
         raise MdjError('Se necesita al menos una lifeline y un mensaje')
     claves = [l['clave'] for l in lifelines]
@@ -2170,8 +2176,13 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     # roles y lifelines: se reusan los que ya existen para ese tipo (primero el rol que se llama como la clave),
     # pero cada clave recibe los suyos: dos lifelines del mismo tipo nunca comparten rol ni objeto
     roles_de, lls_de = {}, {}
+    # en una colaboracion todos sus atributos son roles; en un clasificador solo los que ya representa una lifeline
+    # (los demas son atributos suyos: no se renombran ni se usan como rol)
+    roles = None if colab['_type'] == 'UMLCollaboration' else {
+        o['represent']['$ref'] for o in doc.ids.values()
+        if o and o.get('_type') == 'UMLLifeline' and isinstance(o.get('represent'), dict)}
     for a in colab.get('attributes', []):
-        if isinstance(a.get('type'), dict):
+        if isinstance(a.get('type'), dict) and (roles is None or a['_id'] in roles):
             roles_de.setdefault(a['type']['$ref'], []).append(a)
     for l in inter.get('participants', []):
         if l.get('represent'):
