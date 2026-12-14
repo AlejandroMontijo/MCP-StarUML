@@ -23,6 +23,8 @@ import time
 import unicodedata
 from collections import Counter
 
+from . import vivo as V
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(HERE)  # carpeta del repositorio
 BACKUP_DIR = os.environ.get('STARUML_MCP_BACKUP_DIR', os.path.join(RAIZ, 'respaldos'))
@@ -326,14 +328,34 @@ class Doc:
 
     # --- guardado ---
     def save(self, out=None, backup=True, force=False):
+        """Escribe el .mdj (validado y con respaldo). Si StarUML esta abierto con este mismo archivo, sin cambios sin
+        guardar y con su API encendida, escribe y luego le pide a StarUML que lo recargue (self.vivo dice como le fue).
+        Si StarUML esta abierto de otra forma, no escribe salvo con force."""
         target = os.path.abspath(os.path.expanduser(out)) if out else self.path
+        self.vivo = None
+        recargar = descartar = False
         abierto = staruml_gui_abierto()
-        if abierto is not False and not force:
-            if abierto:
-                raise MdjError('StarUML esta abierto. Cierralo (sin guardar) antes de escribir el .mdj, '
-                               'o usa forzar=true si sabes que no tiene este archivo cargado.')
-            raise MdjError('No se pudo saber si StarUML esta abierto (no hay ps ni tasklist). '
-                           'Usa forzar=true si sabes que no tiene este archivo cargado.')
+        if abierto is not False:
+            e = V.abierto_en_vivo(target)
+            if e and not e.get('otro_archivo'):
+                if e.get('modificado') and not force:
+                    raise MdjError('StarUML tiene abierto este archivo con cambios sin guardar (StarUML 8.1 los sigue '
+                                   'marcando aunque se deshagan). Guardalos en StarUML (Cmd+S / Ctrl+S) y vuelve a '
+                                   'intentarlo, o usa forzar=true: el MCP respalda lo que StarUML tiene en memoria, '
+                                   'escribe y vuelve a cargar el archivo en StarUML, descartando esos cambios.')
+                recargar = True
+                descartar = bool(e.get('modificado'))
+            elif not force:
+                if e and e.get('otro_archivo'):
+                    raise MdjError(f'StarUML esta abierto con otro archivo ({e.get("archivo") or "sin guardar"}). Abre en '
+                                   'StarUML este .mdj (el MCP lo escribe y StarUML lo recarga solo), cierralo, o usa '
+                                   'forzar=true si sabes que no tiene este archivo cargado en otra ventana.')
+                if abierto:
+                    raise MdjError('StarUML esta abierto. Cierralo (sin guardar) antes de escribir el .mdj, o enciende '
+                                   'su API (Preferencias > API Server, StarUML 8.1 o mas nueva) para que lo recargue '
+                                   'solo, o usa forzar=true si sabes que no tiene este archivo cargado.')
+                raise MdjError('No se pudo saber si StarUML esta abierto (no hay ps ni tasklist). '
+                               'Usa forzar=true si sabes que no tiene este archivo cargado.')
         # se valida en memoria antes de tocar el disco: si el cambio empeora el archivo, no se escribe nada
         nuevos = self.problemas_nuevos()
         if nuevos:
@@ -358,6 +380,22 @@ class Doc:
         self.path = target
         self._texto = texto
         self.reindex()
+        if recargar:
+            respaldo_memoria = None
+            if descartar:  # forzar con cambios sin guardar en StarUML: se guardan aparte antes de reemplazarlos
+                try:
+                    respaldo_memoria = backup_texto(V.modelo_en_memoria(), target, 'staruml_sin_guardar')
+                except (V.VivoError, OSError, ValueError) as err:
+                    respaldo_memoria = f'no se pudo respaldar: {err}'
+            try:
+                self.vivo = V.recargar(target, self.d)
+                if descartar:
+                    self.vivo['descartado_en_staruml'] = ('Se reemplazaron los cambios sin guardar que tenia StarUML; '
+                                                         f'respaldo: {respaldo_memoria}')
+            except V.VivoError as err:  # el archivo ya quedo escrito: solo se avisa
+                self.vivo = {'recargado': False, 'problema': str(err),
+                             'que_hacer': 'El .mdj si se guardo. En StarUML usa File > Open para volver a abrirlo '
+                                          '(no guardes antes: pisarias el cambio).'}
         return bk
 
     def problemas_nuevos(self):
@@ -375,6 +413,20 @@ class Doc:
             if n:
                 res.append(f'{nombre}: ' + ', '.join(n[:5]) + (f' y {len(n) - 5} mas' if len(n) > 5 else ''))
         return res
+
+
+def backup_texto(texto, path, sufijo):
+    """Guarda texto en la carpeta de respaldos con el nombre del .mdj y un sufijo (no rota los respaldos normales)."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    base = os.path.splitext(os.path.basename(path))[0]
+    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    dst = os.path.join(BACKUP_DIR, f'{base}_{sufijo}_{stamp}.mdj')
+    n = 1
+    while os.path.exists(dst):
+        dst = os.path.join(BACKUP_DIR, f'{base}_{sufijo}_{stamp}_{n}.mdj'); n += 1
+    with open(dst, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(texto)
+    return dst
 
 
 def backup_file(path, folder=None):

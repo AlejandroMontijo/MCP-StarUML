@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apoyo  # noqa: E402
 from apoyo import M  # noqa: E402
+from staruml_mcp import vivo as V  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +20,10 @@ def entorno_aislado(tmp_path, monkeypatch, request):
     monkeypatch.setenv('STARUML_MCP_BACKUP_DIR', str(respaldos))
     monkeypatch.setattr(M, 'BACKUP_DIR', str(respaldos))
     monkeypatch.delenv('STARUML_MCP_ALLOWED_DIRS', raising=False)
+    # sin modo en vivo: si quien corre la suite tiene StarUML abierto, sus pruebas no deben hablarle ni pedirle acceso
+    # (test_vivo.py lo enciende contra un StarUML simulado)
+    monkeypatch.setenv('STARUML_MCP_API', '0')
+    V.olvidar_token()
     if 'deteccion_real' not in request.keywords:
         monkeypatch.setattr(M, 'staruml_gui_abierto', lambda: False)
     yield

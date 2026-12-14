@@ -22,12 +22,13 @@ Desde el 2026-10-11 el código vive en el paquete `staruml_mcp/` y la documentac
 MCP StarUML/
 ├── server.py              # Punto de entrada: python3 server.py (o python3 -m staruml_mcp)
 ├── staruml_mcp/
-│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 41 herramientas (@tool + esquema + anotaciones)
+│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 44 herramientas (@tool + esquema + anotaciones)
 │   ├── mdj.py             # Lectura, manipulación JSON, validación (reglas_oose) y guardado seguro del .mdj
 │   ├── uml.py             # Motor genérico: los 28 tipos de diagrama y sus símbolos desde plantillas y metamodelo
 │   ├── robustez.py        # Diagrama de análisis (robustez) con la disposición del curso (mdj_robustez_generar)
 │   ├── coherencia.py      # Revisión de secuencias contra el modelo de clases (mdj_secuencia_revisar)
 │   ├── render.py          # Exportación con el CLI de StarUML, revisión de SVG y recorte a PNG (Chrome)
+│   ├── vivo.py            # Modo en vivo: API local de StarUML 8.1+ (estado, imagen, script, recargar tras escribir)
 │   ├── codigo.py          # Parsers de código, generadores y comparación diagrama <-> código
 │   ├── programa.py        # Diagrama de clases de un programa ya hecho (acomodo por capas y ruteo sin cruces)
 │   └── datos/             # metamodelo.json y plantillas_vistas.json (generados desde StarUML)
@@ -302,6 +303,32 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
 - `.mdj` guardado por la 8: `documentVersion: 8` en la raíz, colores como variables (`$gray5`), `EdgeLabelView.visible`
   explícito. El MCP lo lee, valida y edita sin cambios; lo que dibuja se ve bien en la 8.
 - Lo cubre `tests/test_staruml8.py` (sin StarUML).
+
+## 3l. Modo en vivo con la API de StarUML (2026-12-13)
+
+- Idea tomada del MCP oficial (`staruml/staruml-mcp-server`): StarUML 8.1 trae una API local (`127.0.0.1:58321`,
+  Preferencias > API Server) con `request_api_token` (diálogo Allow; 401 si StarUML se reinició, 404 en la 7),
+  `execute_script` (QuickJS de la Script Console, 30 s), `get_all_diagrams_info` y `get_diagram_image_by_id`.
+- `staruml_mcp/vivo.py` la usa sin dependencias (urllib). `Doc.save()`: si StarUML está abierto con ese mismo archivo
+  y sin cambios sin guardar, escribe y lo carga en StarUML con `app.project.loadFromJson` (mismo contenido) y revisa
+  que StarUML tenga todos los ids del archivo (`doc.vivo`, `staruml_en_vivo` en la respuesta). Con cambios sin guardar
+  u otro archivo no escribe; sin API, como antes.
+- Probado con StarUML 8.1.0 real (2026-12-13): los resultados de `execute_script` llegan como texto de consola (un
+  texto entre comillas: `JSON.stringify` llega con doble comilla y `vivo.script` lo decodifica); `get_all_diagrams_info`
+  da `[{id, type, name, description}]`. `project:open` **ignora la ruta**: abre el selector de archivos y la API no
+  contesta mientras está abierto, así que no se usa. `app.project` solo tiene getFilename, newProject, closeProject,
+  loadFromJson e importFromJson (sin loadFromFile). Tras `loadFromJson` el proyecto puede quedar sin archivo
+  (`getFilename()` null) y asignar `app.project.filename` solo crea una propiedad suelta (no se usa): el proceso
+  recuerda ruta e id del Project (`vivo._cargado`) para reconocerlo en la siguiente escritura; la respuesta avisa que
+  guardar desde StarUML pide Save As. Después de `app.repository.undo()` StarUML deja `isModified()` en true: con
+  cambios sin guardar el MCP no escribe salvo con `forzar`, que respalda lo que StarUML tiene en memoria
+  (`writeObject`, `respaldos/<nombre>_staruml_sin_guardar_*.mdj`), escribe y vuelve a cargar.
+  `get_diagram_image_by_id` da el PNG a resolución Retina (un diagrama grande, ~15 MB): `render.reducir_png` lo baja a
+  `max_lado` con Chrome.
+- `staruml_ver_visual` pide la imagen a StarUML cuando tiene ese archivo sin cambios (`fuente`). Herramientas nuevas:
+  `staruml_vivo_info`, `staruml_vivo_imagen`, `staruml_vivo_script`.
+- Pruebas: `tests/test_vivo.py` con `tests/staruml_api_falsa.py` (imita lo visto en la 8.1). `conftest.py` pone
+  `STARUML_MCP_API=0` en las demás para no hablarle al StarUML de quien corre la suite.
 
 ## 3m. Lo que el MCP dejaba pasar en el CU-02 (2026-12-14)
 

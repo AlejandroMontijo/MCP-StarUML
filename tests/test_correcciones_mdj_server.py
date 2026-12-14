@@ -185,13 +185,13 @@ def test_un_programa_en_una_carpeta_staruml_no_cuenta_como_staruml_abierto(tmp_p
 
 SOLO_LECTURA = {'staruml_estado', 'staruml_reglas', 'mdj_resumen', 'mdj_modelo', 'mdj_secuencia', 'mdj_comportamiento',
                 'mdj_catalogo', 'mdj_geometria', 'mdj_buscar', 'mdj_validar', 'mdj_diff', 'svg_revisar',
-                'staruml_comparar_codigo', 'mdj_secuencia_revisar'}
+                'staruml_comparar_codigo', 'mdj_secuencia_revisar', 'staruml_vivo_info'}
 # quitan, reemplazan o sobrescriben algo que ya existe (atributos, vistas, puntos, textos, archivos)
 DESTRUCTIVAS = {'staruml_exportar', 'svg_recortar', 'staruml_ver_visual', 'staruml_diagrama_a_codigo',
                 'staruml_codigo_a_diagrama', 'staruml_programa_a_diagrama', 'mdj_diagrama_crear', 'mdj_renombrar',
                 'mdj_documentacion', 'mdj_atributos', 'mdj_asociacion_editar', 'mdj_borrar', 'mdj_vista_mover',
                 'mdj_linea_ruta', 'mdj_linea_etiqueta', 'mdj_nota', 'mdj_secuencia_generar',
-                'mdj_robustez_generar'}
+                'mdj_robustez_generar', 'staruml_vivo_imagen', 'staruml_vivo_script'}
 # solo agregan
 ADITIVAS = {'mdj_respaldar', 'mdj_clase_crear', 'mdj_paquete_crear', 'mdj_dibujar', 'mdj_diagrama_generar',
             'mdj_elemento_crear', 'mdj_relacion_crear', 'mdj_asociacion_crear', 'mdj_vista_agregar'}
