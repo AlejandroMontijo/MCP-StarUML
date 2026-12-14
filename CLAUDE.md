@@ -37,7 +37,7 @@ MCP StarUML/
 │   └── catalogo.md        # Catálogo de diagramas y símbolos con secciones de UML 2.5.1 (generado)
 ├── herramientas/          # Scripts que regeneran datos/ y docs/catalogo.md, y la extensión de StarUML que dibuja la referencia
 ├── tests/                 # Pruebas pytest con modelos .mdj sintéticos (apoyo.py arma los modelos; conftest.py los aísla)
-├── .github/workflows/     # CI: ruff y pytest en macOS, Linux y Windows con Python 3.9 y 3.12 en cada push y PR
+├── .github/workflows/     # CI: ruff y pytest en macOS, Linux y Windows con Python 3.9 y 3.12 en cada PR y push a main
 ├── README.md              # Uso: instalación, herramientas, seguridad, variables de entorno
 ├── CLAUDE.md              # Este archivo
 └── .gitignore             # Ignora scratch/, pruebas/, respaldos/, salidas/, referencias/ y .pytest_cache/
@@ -48,7 +48,7 @@ Imports entre módulos: relativos dentro del paquete (`from . import mdj as M`);
 
 > **Pruebas y CI:** `tests/` se versiona (se quitó y se restauró el 2026-10-11). La integración continua
 > (`.github/workflows/pruebas.yml`, restaurada el 2026-10-18) corre `ruff check --select F,E9 .` y la suite en macOS,
-> Linux y Windows con Python 3.9 y 3.12 en cada push y PR (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
+> Linux y Windows con Python 3.9 y 3.12 en cada PR y push a main (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
 > `ubuntu-latest` es 26.04 y `actions/setup-python` no tiene 3.9 para ella); igual conviene correr las pruebas en local
 > antes de cada PR.
 > Las que necesitan StarUML se omiten en el CI. `pruebas/`, `respaldos/` y `salidas/` son carpetas locales e ignoradas. Las pruebas que usan un modelo real se omiten si no hay `pruebas/*.mdj` ni `STARUML_MCP_MODELO_REAL`.
@@ -457,6 +457,9 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   - Notas: dentro de un fragmento quedan dentro de su borde; las anchas buscan el lugar que cruce menos lineas de vida
     sin tapar activaciones (`_x_nota`).
   - Altos: `rehacer_atributos_vista` usaba la fórmula de íconos (DTO +40); una interfaz con ícono mide 24 + 25.
+- CI: los trabajos de macOS se cancelaban a los 15 min sin runner ("not acquired by Runner", cupo de macOS arm64 de
+  GitHub), sobre todo porque cada commit de una rama con PR corría dos veces (push y pull_request). Ahora push solo
+  corre en main, cada PR una vez, y un commit nuevo cancela la corrida anterior (`concurrency`).
 
 ## 4. Convenciones y Reglas Inquebrantables
 
