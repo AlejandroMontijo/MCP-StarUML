@@ -276,9 +276,12 @@ def t_buscar(a):
     return M.buscar(M.Doc(a['archivo']), a.get('texto'), a.get('tipo'), int(a.get('limite') or 60))
 
 
-@tool('mdj_validar', 'Integridad (ids duplicados, referencias colgantes, _parent que no coincide) y, si oose=true, reglas de '
-      'robustez: metodos o atributos donde no van (que metodos se admiten lo dice metodos), mas de un control, '
-      'asociaciones prohibidas, mensajes no validos, '
+@tool('mdj_validar', 'Integridad (ids duplicados, referencias colgantes, _parent que no coincide) y del modelo (nombres '
+      'repetidos en un mismo contenedor, que StarUML marca como UML002; carpeta de analisis de un caso de uso sin su '
+      'carpeta en diseno; vistas que esconden los parametros de las operaciones) y, si oose=true, reglas de '
+      'robustez: metodos o atributos donde no van (que metodos se admiten lo dice metodos; las clases de una carpeta '
+      'de diseno no siguen estas reglas), mas de un control, asociaciones prohibidas o con flecha en los dos sentidos, '
+      'fragmentos que no son loop en una secuencia de analisis (cada una es un solo camino), mensajes no validos, '
       'entity->entity sin asociacion, consultas sin reply, vistas de mensaje incompletas y llamadas sin activacion; '
       'ademas, reglas de diagramas de estados (inicial unico, finales sin salida, estados inalcanzables o sin salida, '
       'decisiones sin guarda, transiciones ambiguas) y de actividades (uniones y bifurcaciones implicitas, nodos '
@@ -306,10 +309,15 @@ def t_validar(a):
 
 
 @tool('mdj_secuencia_revisar', 'Revisa que las secuencias cuadren con el modelo de clases: tipo de cada lifeline, '
-      'relacion en el modelo (y su navegacion) para cada mensaje, mensajes al control que no son operaciones suyas o no '
-      'llevan sus parametros (si el control no tiene operaciones, solo da un aviso), operaciones que nadie llama, '
-      'argumentos que no salen de ningun lado y replies que no regresan a quien llamo o llegan cuando esa llamada ya '
-      'termino. Con clases, tambien contra lo dibujado en ese diagrama. No repite lo que ya revisa mdj_validar.',
+      'relacion en el modelo (y su navegacion, salvo del control a una boundary y de una pantalla a su actor) para '
+      'cada mensaje, mensajes al control que no son operaciones suyas o no llevan sus parametros (si el control no '
+      'tiene operaciones, solo da un aviso), operaciones que nadie llama, argumentos que no salen de ningun lado y '
+      'replies que no regresan a quien llamo o llegan cuando esa llamada ya termino. En las de analisis, ademas, el '
+      'flujo: el actor solo le habla a la pantalla que esta a la vista (la de entrada, con una nota que diga desde '
+      'donde se abre, o la ultima que mostro el control; cada vuelta de un loop termina donde empieza la siguiente), y '
+      'cada flujo alterno empieza en el paso donde se desvia del flujo basico de su paquete, sin repetir los pasos de '
+      'antes ni saltarse mensajes hasta desviarse. Con clases, tambien contra lo dibujado en ese diagrama. No repite '
+      'lo que ya revisa mdj_validar.',
       obj({'archivo': ARCHIVO,
            'secuencias': {'type': 'array', 'items': S(),
                           'description': 'Nombres o ids de los diagramas de secuencia (default: todos los que tienen '
@@ -892,7 +900,8 @@ def t_borrar(a):
 
 
 @tool('mdj_vista_agregar', 'Dibuja un elemento que ya existe en un diagrama. Clases y actores en diagramas de clases o de '
-      'casos de uso: notacion de iconos, copiando el estilo de otra vista del mismo estereotipo si la hay. Cualquier otro '
+      'casos de uso: notacion de iconos, copiando el estilo de otra vista del mismo estereotipo si la hay (si esa '
+      'esconde la firma de las operaciones y las de este reciben datos, la nueva la muestra). Cualquier otro '
       'elemento (nodo, componente, estado, relacion...) se dibuja con el simbolo de su tipo en la paleta del diagrama; '
       'las relaciones llevan desde y hasta (vistas o elementos ya dibujados).',
       obj({'archivo': ARCHIVO, 'diagrama': S(), 'elemento': S(), 'x': N(), 'y': N(), 'ancho': N(), 'alto': N(),
@@ -990,7 +999,8 @@ def t_nota(a):
       'activaciones con pila de llamadas y separacion de lifelines segun el ancho de las etiquetas. Baja los mensajes '
       'cuya etiqueta caeria sobre una activacion; si aun asi queda alguna, lo avisa en ajustes. Un mensaje '
       'con de == a es un auto-mensaje (lazo a la derecha con activacion anidada). Reusa roles y lifelines existentes del '
-      'mismo tipo y conserva el marco.',
+      'mismo tipo y conserva el marco. En una secuencia de analisis la respuesta trae tambien la revision del flujo '
+      '(flujo: pantallas a la vista y alterno desde el desvio, como mdj_secuencia_revisar).',
       obj({'archivo': ARCHIVO, 'diagrama': S(),
            'lifelines': {'type': 'array', 'description': 'En orden de izquierda a derecha',
                          'items': obj({'clave': S(), 'tipo': S(description='Nombre o id de la clase/actor')}, ['clave', 'tipo'])},
@@ -1008,8 +1018,13 @@ def t_sec_generar(a):
     doc = M.Doc(a['archivo'])
     info = M.generar_secuencia(doc, a['diagrama'], a['lifelines'], a['mensajes'], a.get('opciones'))
     oose = M.reglas_oose(doc, a.get('metodos') or 'ninguno')  # antes de guardar: si fallara, no debe quedar un archivo escrito con respuesta de error
+    try:
+        flujo = CO.revisar_flujo(doc, a['diagrama'])
+    except M.MdjError as e:  # la revision no debe impedir guardar lo generado
+        flujo = {'error': str(e)}
     res = escribir(doc, a, info)
     res['oose'] = oose
+    res['flujo'] = flujo
     return res
 
 

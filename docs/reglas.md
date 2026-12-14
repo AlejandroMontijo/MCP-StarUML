@@ -23,6 +23,17 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
 - Estereotipos de robustez como referencia (`$ref`) al estereotipo del perfil
   (`boundary`, `control`, `entity`). Si van como texto, StarUML dibuja una caja tachada.
 - El diagrama que abre al cargar es el que tiene `defaultDiagram: true`.
+- Dos elementos del mismo tipo con el mismo nombre en un contenedor (dos paquetes `objetosNegocio` en la
+  misma carpeta, un atributo repetido) son un error en StarUML (UML002, el nombre ya está definido).
+  `mdj_validar` los marca en `modelo.problemas`; las relaciones con el mismo nombre (varias dependencias
+  "utiliza") no cuentan. Las herramientas de creación no los duplican; quedan si se pega o se edita el archivo.
+- Si el modelo separa las fases (una carpeta de análisis y una de diseño hermanas: `Analisis`, `Análisis` o
+  `Modelo de análisis`, y `Diseño`, `Design` o `Modelo de diseño`), cada carpeta de análisis con diagramas
+  (la de un caso de uso) lleva una carpeta con el mismo nombre, con diagramas, dentro de la de diseño (puede
+  ir dentro de otra carpeta suya). `mdj_validar` avisa si falta o está vacía.
+- Una vista que muestra las operaciones con `showOperationSignature: false` las enseña sin lo que reciben
+  (`buscar()` en lugar de `buscar(estado, nombre)`). `mdj_validar` lo avisa si alguna operación recibe datos,
+  y `mdj_vista_agregar` copia el estilo de otra vista sin esconder esa firma.
 
 ## Diagramas de clases
 
@@ -59,6 +70,10 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
 - Un solo control por caso de uso.
 - actor -> boundary; boundary <-> control; control -> entity; entity -> entity solo si
   existe la asociación; boundary -> actor externo (p. ej. un servicio de correo).
+- Los mensajes entre boundary y control van en los dos sentidos, pero la asociación lleva una sola flecha, en
+  el sentido en que se navega (actor -> boundary -> control -> entity): que el control abra una pantalla
+  (`mostrarX`) o le regrese datos no necesita la flecha de regreso, y `mdj_secuencia_revisar` no la pide.
+  `mdj_validar` avisa de una asociación con boundary o control que tenga flecha en los dos extremos.
 - Control -> actor no es válido: se pone una boundary en medio.
 - Una boundary no habla con otra boundary ni con una entity.
 - Boundary y control sin atributos. Por omisión, en análisis ninguna clase lleva métodos: `mdj_validar`
@@ -72,6 +87,9 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
     `actualizarX`). Que los mensajes a cada entity sean operaciones suyas lo revisa
     `mdj_secuencia_revisar` con `metodos: "todos"`, que también avisa de las operaciones que ningún
     mensaje usa.
+- Las reglas de clases (métodos, atributos, un control por paquete, asociaciones) son del análisis: las clases
+  dentro de una carpeta de diseño no las siguen aunque lleven el ícono de boundary, control o entity (p. ej.
+  las ventanas `...Frame` de la capa de presentación sí llevan métodos).
 - Una sola notación (la de íconos) en todo el proyecto. `mdj_validar` avisa de las vistas de
   robustez que no la usan, de los estereotipos guardados como texto y de las cajas encimadas.
 - Cada caso de uso se analiza en un paquete con su mismo nombre (sin importar acentos ni mayúsculas).
@@ -115,6 +133,32 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
 - Lifelines: height = fin - 40; linePart top = 106 y height = h - 66. El marco se ajusta
   al contenido.
 - Una lifeline sin nombre con rol tipado se ve como ": Tipo".
+- Si el diagrama de secuencia se crea en un paquete, StarUML pone la interacción en una colaboración y
+  los roles de las lifelines son sus atributos. Si se crea en un clasificador (un subsistema, una
+  clase), la interacción va directo en él y los roles son atributos del clasificador.
+  `mdj_secuencia_generar` rehace las dos; en un clasificador solo reusa como rol un atributo que ya
+  representa una lifeline (los demás son atributos suyos).
+- Una secuencia de análisis es un solo camino: el flujo básico es el camino feliz y cada flujo alterno va en su
+  propio diagrama. Solo se usa `loop`; `alt`, `opt`, `break`, `par`... reparten caminos en un diagrama y
+  `mdj_validar` los marca como problema (en una secuencia de diseño sí se usan). Lo que depende de una condición
+  se explica con una nota.
+- El actor solo le habla a la pantalla que está a la vista:
+  - La de entrada se explica con una nota al inicio que diga desde dónde se abre (p. ej. desde el menú
+    principal); en un alterno es la del paso del flujo básico donde empieza.
+  - Las demás las abre el control (`mostrarX`, o un mensaje de creación) antes de que el actor las use; para
+    volver a una pantalla anterior, el control la vuelve a mostrar.
+  - En un `loop`, cada vuelta termina con la pantalla donde empieza la siguiente.
+  - La interfaz de un sistema externo (una boundary que el modelo asocia con otro actor) no cambia lo que ve
+    el actor.
+- Cada flujo alterno empieza en el paso del flujo básico donde se desvía, con una nota que diga de qué paso
+  sale: no repite los pasos de antes. Hasta el desvío sigue los mismos mensajes que el básico, sin saltarse
+  ninguno. El básico de un alterno es el del mismo paquete; se reconocen por el nombre del diagrama o de su
+  interacción (`FB`, "básico", "happy path"; `FA1`, "alterno").
+- `mdj_secuencia_revisar` revisa las pantallas y los alternos, y `mdj_secuencia_generar` trae esa misma revisión
+  en `flujo`.
+- Quien empieza la interacción (el actor en análisis; en diseño, p. ej., la interfaz del subsistema o una
+  fachada) llama sin activación mientras nadie le haya hecho una llamada: `mdj_validar` no lo cuenta entre las
+  llamadas que salen de una lifeline sin activación.
 - Las reglas de OOSE de los mensajes (actor → boundary → control → entity) son del análisis:
   `mdj_validar` las aplica solo a las secuencias cuyas lifelines son actores o clases de
   robustez. Una de diseño (interfaz del subsistema, fachada, objetos de negocio) no las sigue;
@@ -131,7 +175,8 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
   un mensaje va junto a su origen, del lado contrario a su nombre.
 - `mdj_secuencia_revisar` cruza las secuencias con el modelo de clases: cada lifeline con un tipo
   que exista; cada mensaje entre tipos distintos con una asociación, herencia, dependencia o
-  realización (aviso si la asociación solo navega al revés o no navega); los mensajes al control con
+  realización (aviso si la asociación solo navega al revés o no navega, salvo del control a una boundary y de una
+  pantalla al actor que la usa); los mensajes al control con
   el nombre y los parámetros de una de sus operaciones (los `mostrarX` a una boundary no se exigen;
   si el control no tiene operaciones, solo da un aviso) y avisa de las operaciones del control que
   ningún mensaje usa (no los constructores ni los métodos de clase, como el `getInstance` de un
@@ -268,6 +313,13 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
   dataclasses en Python, propiedades automáticas en PascalCase y `namespace` en C#.
   Los constructores del diagrama salen como constructores con su visibilidad (no como
   métodos); sin ninguno, Java lleva uno vacío.
+  - Java: los atributos y las operaciones de clase (`isStatic`) salen con `static`. Un atributo de
+    clase (la instancia de un Singleton) no lleva get/set: su `getInstance()` es la operación del
+    diagrama, de clase y con el tipo que diga (la interfaz del BO, no la clase). Un método de
+    clase de una interfaz lleva cuerpo y las clases que la implementan no lo repiten.
+  - Java: se importan los tipos que usa el código fuera de `java.lang` y `java.util`: de
+    `java.math` y `java.time`, y de Swing y AWT (`JFrame`, `JPanel`, `AbstractButton`,
+    `CardLayout`, `ActionEvent`...). No se importa uno que se llama como una clase del modelo.
 - `staruml_programa_a_diagrama`: dibuja el diagrama de clases de un programa ya hecho.
   - Modelo: un paquete del programa con sus paquetes (anidados como en Java), clases,
     interfaces, enumeraciones y records; atributos y métodos con visibilidad, `static` y

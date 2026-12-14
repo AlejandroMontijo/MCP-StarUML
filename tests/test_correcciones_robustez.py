@@ -342,7 +342,10 @@ def _regenerar(real, con_valores, lineas_control=False):
     if dg is None:
         pytest.skip('el modelo no tiene un diagrama de robustez')
     caso = _especificacion(doc, dg, con_valores)
-    paquete = doc.parent[doc.find(caso['control']['nombre'], types=('UMLClass',))['_id']]
+    # el control dibujado (en el modelo puede haber otro con el mismo nombre, el de la carpeta de diseno)
+    control = next(doc.ids[v['model']['$ref']] for v in dg['ownedViews'] if v['_type'] == 'UMLClassView'
+                   and isinstance(v.get('model'), dict) and doc.kind(doc.ids.get(v['model']['$ref'])) == 'control')
+    paquete = doc.parent[control['_id']]
     nuevo = {'_type': 'UMLClassDiagram', '_id': doc.new_id(), '_parent': M.ref(doc.parent[dg['_id']]),
              'name': dg.get('name', '') + ' regenerado'}
     doc.ids[doc.parent[dg['_id']]]['ownedElements'].append(nuevo)

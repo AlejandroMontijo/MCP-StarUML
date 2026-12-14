@@ -330,6 +330,52 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
 - Pruebas: `tests/test_vivo.py` con `tests/staruml_api_falsa.py` (imita lo visto en la 8.1). `conftest.py` pone
   `STARUML_MCP_API=0` en las demás para no hablarle al StarUML de quien corre la suite.
 
+## 3m. Lo que el MCP dejaba pasar en el CU-02 (2026-12-14)
+
+Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a mano, el MCP aceptaba sin decir nada:
+
+- Pantallas que el actor usa sin que el control las haya abierto (mensajes 8, 17 y 31 del flujo básico). Revisión
+  `pantallas` de `mdj_secuencia_revisar` (`coherencia._pantallas`): sigue por actor la pantalla a la vista. La de
+  entrada pide una nota arriba del primer mensaje (en un alterno, vale la del paso del básico donde empieza); luego
+  cuenta la que muestra el control (`_muestra`: llamada a una boundary de alguien que no es actor) y la del paso.
+  Marca el mensaje a otra pantalla y la vuelta de un loop que termina en otra. `_duenos` dice qué actor ve cada
+  boundary (los que le hablan, a los que ella les habla y los que el modelo asocia con su tipo): la interfaz de un
+  sistema externo no cambia lo que ve el actor; sin nada de eso, la ve el actor del paso en curso.
+- `opt` en el flujo básico y `alt`/`else` en los alternos: `reglas_oose` marca cualquier fragmento que no sea `loop`
+  en una secuencia de análisis (`fragmentos_combinados`); en diseño se permiten.
+- Alternos que repetían el básico desde el paso 1 (dos con los pasos 1 a 7, uno con los mensajes 1 a 24) y uno que
+  se saltaba `validarSeleccion`: revisión `alternos` (`_alterno`), contra el básico del mismo paquete
+  (`_Flujos.basico_de`; `tipo_de_flujo` los reconoce por el nombre: FB/básico, FA/alterno).
+- Flechas en los dos sentidos entre el control y las pantallas: las provocaba el propio aviso de navegación contraria
+  de `mdj_secuencia_revisar` en cada `mostrarX`. Ya no se pide del control a una boundary ni de una pantalla al actor
+  que la usa, y `reglas_oose` avisa de una asociación con boundary o control con flecha en los dos extremos.
+- Un paquete repetido (StarUML: UML002): `revisar_modelo` (en `validar`, clave `modelo`) marca dos elementos del
+  mismo tipo con el mismo nombre en un contenedor (`ownedElements`, `attributes`, `literals`; no las relaciones ni
+  los roles de una colaboración).
+- La carpeta del caso de uso que faltaba en Diseño: aviso de `_carpetas_de_diseno`.
+- Operaciones que se veían sin parámetros: `vista_nueva` copiaba `showOperationSignature: false` de la plantilla. Ya
+  no lo copia si alguna operación recibe datos, y `_firmas_ocultas` avisa de las vistas así.
+- Falsos positivos que tapaban lo anterior: las clases de una carpeta de diseño (`en_diseno`) ya no siguen las reglas
+  de clases de robustez (las ventanas `...Frame` con ícono de boundary llevan métodos) y quien empieza la
+  interacción no necesita activación.
+- `mdj_secuencia_generar` devuelve `flujo`, con las mismas revisiones de flujo.
+- Con el modelo final como `STARUML_MCP_MODELO_REAL` salieron cuatro fallas que ya estaban antes
+  (`tests/test_fase_de_diseno.py`):
+  - El Java de la capa de presentación usaba Swing y AWT sin importarlos: `_IMPORTS_JAVA` los trae, salvo si una clase
+    del modelo se llama igual (`del_modelo`).
+  - El Java de un Singleton cambiaba su `getInstance()` de clase por el get de su campo `instance` (sin `static` y con
+    el tipo de la clase, no el de su interfaz) y le agregaba `setInstance`. La extracción guarda `estatico` y el
+    generador de Java lo usa: un campo de clase no lleva get/set.
+  - `generar_secuencia` exigía una colaboración: StarUML guarda la interacción de un diagrama creado en un subsistema
+    directo en él, con los roles entre sus atributos. Ahora el contexto puede ser cualquier clasificador y solo se
+    reusan como rol los atributos que ya representa una lifeline.
+  - `_regenerar` (`tests/test_correcciones_robustez.py`) buscaba el control por nombre y el modelo tiene dos (el de
+    análisis y el de diseño): ahora toma el que está dibujado.
+- Pendiente: comparar el diagrama de componentes con los proyectos reales (módulos de Maven y sus dependencias).
+- Lo cubren `tests/test_flujos.py`, `tests/test_revision_modelo.py` y `tests/test_fase_de_diseno.py` (fallan sin
+  estos cambios);
+  `test_modelo_de_ejemplo_sin_problemas_y_no_escribe` ya no espera el aviso de navegación del control a la pantalla.
+
 ## 4. Convenciones y Reglas Inquebrantables
 
 1. **Reglas de Git:**
