@@ -550,9 +550,10 @@ GRUPOS = ('UMLPackage', 'UMLModel', 'UMLSubsystem', 'Project')
 def tipo_de_flujo(dg, it):
     """'basico', 'alterno' o None, por el nombre del diagrama o, si no lo dice, por el de su interaccion."""
     for nombre in (dg.get('name'), it.get('name')):
-        if _ALTERNO.search(_txt(nombre)):
+        nombre = unicodedata.normalize('NFC', _txt(nombre))  # 'básico' escrito con el acento aparte (macOS)
+        if _ALTERNO.search(nombre):
             return 'alterno'
-        if _BASICO.search(_txt(nombre)):
+        if _BASICO.search(nombre):
             return 'basico'
     return None
 
@@ -719,8 +720,13 @@ def _pantallas(doc, idx, dg, it, lls, msgs, basico):
             actual = vista.get(a)
             if actual is None:
                 nota = m['y'] is not None and any(t < m['y'] for t in notas)
+                abre = next((x for x in (basico[1] if basico else []) if _muestra(x) and x['firma'][1] == m['firma'][1]),
+                            None)  # en un alterno: el mensaje del basico que abre esa pantalla
                 if not nota and (m['firma'][1], m['firma'][2]) not in del_basico:
-                    out.append(('avisos', m, f'{m["es"]} empieza en {m["et"]}, pero el diagrama no dice como se abre: '
+                    out.append(('avisos', m, f'{m["es"]} empieza en {m["et"]}, que en {basico[0]} abre el mensaje '
+                                f'{abre["n"]} ({abre["texto"]}), pero el diagrama no dice de que paso de {basico[0]} '
+                                'sale: pon al inicio una nota que lo diga' if abre else
+                                f'{m["es"]} empieza en {m["et"]}, pero el diagrama no dice como se abre: '
                                 'si es la pantalla de entrada, pon al inicio una nota que diga desde donde se abre (p. '
                                 'ej. desde el menu principal); si no, falta el mensaje del control que la muestra'))
             elif actual[0] != b:
