@@ -2,6 +2,7 @@
 # Funciona en macOS, Linux y Windows: StarUML y Chrome se buscan en las rutas tipicas, en el PATH o en
 # STARUML_MCP_STARUML_BIN / STARUML_MCP_CHROME_BIN; los limites de tiempo se ajustan con
 # STARUML_MCP_EXPORT_TIMEOUT y STARUML_MCP_CHROME_TIMEOUT (segundos).
+import base64
 import collections
 import hashlib
 import json
@@ -20,6 +21,7 @@ import zlib
 from html import unescape
 
 from .mdj import Doc, MdjError, staruml_cli, chrome_bin
+from . import vivo as V
 
 log = logging.getLogger('staruml_mcp.render')
 
@@ -835,18 +837,82 @@ def _svg_en_cache(mdj, dg, forzar=False):
     return svg
 
 
-def ver_visual(mdj, diagrama, salida=None, max_lado=1600, formato='png', forzar=False):
-    """Imagen PNG del diagrama (nombre o id) para revisarlo a simple vista. El SVG sale del CLI de StarUML y se
-    guarda en una cache con clave por archivo, contenido y diagrama."""
+def _png_tamano(png):
+    if png[:8] != _PNG_FIRMA or len(png) < 24:
+        raise MdjError('StarUML no devolvio un PNG')
+    return [int.from_bytes(png[16:20], 'big'), int.from_bytes(png[20:24], 'big')]
+
+
+def reducir_png(png, max_lado=1600):
+    """PNG con su lado mayor a lo mas max_lado (StarUML 8.1 da la imagen en vivo a resolucion de pantalla Retina: un
+    diagrama grande pesa decenas de MB). Se reduce con Chrome envolviendo el PNG en un SVG; sin Chrome se devuelve tal
+    cual. Devuelve (png, tamano_original)."""
+    tam = _png_tamano(png)
+    max_lado = _validar_max_lado(max_lado)
+    if not max_lado or max(tam) <= max_lado or not chrome_bin():
+        return png, tam
+    carpeta = tempfile.mkdtemp(prefix='staruml_vivo_')
+    try:
+        svg = os.path.join(carpeta, 'vivo.svg')
+        with open(svg, 'w', encoding='utf-8') as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{tam[0]}" height="{tam[1]}">'
+                    f'<image width="{tam[0]}" height="{tam[1]}" href="data:image/png;base64,'
+                    f'{base64.b64encode(png).decode()}"/></svg>')
+        return recortar(svg, max_lado=max_lado)['png'], tam
+    finally:
+        shutil.rmtree(carpeta, ignore_errors=True)
+
+
+def _png_en_vivo(mdj, dg, fuente):
+    """PNG del diagrama dibujado por StarUML abierto, si tiene este archivo sin cambios sin guardar (asi lo que se ve
+    es lo que hay en el disco). None si no se puede y fuente es 'auto'."""
+    if fuente == 'cli':
+        return None
+    e = V.abierto_en_vivo(mdj)
+    motivo = None
+    if not e:
+        motivo = 'StarUML no esta abierto con su API encendida (Preferencias > API Server, StarUML 8.1 o mas nueva)'
+    elif e.get('otro_archivo'):
+        motivo = f'StarUML tiene abierto otro archivo ({e.get("archivo") or "sin guardar"})'
+    elif e.get('modificado'):
+        motivo = 'StarUML tiene cambios sin guardar en este archivo: la imagen no seria la del disco'
+    if motivo:
+        if fuente == 'vivo':
+            raise MdjError(f'No se puede ver en vivo: {motivo}. Usa fuente "cli".')
+        return None
+    try:
+        png = base64.b64decode(V.imagen(dg['_id']) or '')
+    except (V.VivoError, ValueError) as err:
+        if fuente == 'vivo':
+            raise MdjError(f'No se puede ver en vivo: {err}') from None
+        log.info('imagen en vivo no disponible, se usa el CLI: %s', err)
+        return None
+    return png
+
+
+def ver_visual(mdj, diagrama, salida=None, max_lado=1600, formato='png', forzar=False, fuente='auto'):
+    """Imagen PNG del diagrama (nombre o id) para revisarlo a simple vista. Con StarUML abierto con este archivo (y su
+    API encendida) la dibuja StarUML mismo, sin CLI ni Chrome; si no, el SVG sale del CLI de StarUML y se guarda en una
+    cache con clave por archivo, contenido y diagrama. fuente: 'auto', 'vivo' o 'cli'."""
+    if fuente not in ('auto', 'vivo', 'cli'):
+        raise MdjError(f'fuente debe ser auto, vivo o cli, no {fuente!r}')
     destino = _validar_salida_png(salida)
     _validar_max_lado(max_lado)
     mdj = os.path.abspath(os.path.expanduser(mdj))
     doc = Doc(mdj)
     dg = doc.diagram(diagrama)
     dg_nombre = dg.get('name') or ''
-    svg_origen = _svg_en_cache(mdj, dg, forzar)
-
-    res_crop = recortar(svg_origen, salida=destino, max_lado=max_lado)
+    png = _png_en_vivo(mdj, dg, fuente)
+    if png is not None:
+        png, tam = reducir_png(png, max_lado)
+        if destino:
+            _validar_salida_png(destino)
+            with open(destino, 'wb') as f:
+                f.write(png)
+        res_crop = {'png': png, 'salida': destino, 'tamano_svg': tam}
+    else:
+        svg_origen = _svg_en_cache(mdj, dg, forzar)
+        res_crop = recortar(svg_origen, salida=destino, max_lado=max_lado)
 
     resumen_elementos = []
     if dg.get('_type') == 'UMLClassDiagram':
@@ -869,5 +935,6 @@ def ver_visual(mdj, diagrama, salida=None, max_lado=1600, formato='png', forzar=
         'salida': res_crop['salida'],
         'tamano_original': res_crop['tamano_svg'],
         'vistas': len(dg.get('ownedViews', [])),
-        'elementos': resumen_elementos[:35]
+        'elementos': resumen_elementos[:35],
+        'fuente': 'vivo' if png is not None else 'cli'
     }
