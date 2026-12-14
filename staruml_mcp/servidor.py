@@ -165,7 +165,8 @@ def t_vivo_info(a):
 @tool('staruml_vivo_imagen', 'PNG de un diagrama tal como lo dibuja StarUML abierto ahora, incluidos los cambios sin '
       'guardar. Sin diagrama, el que el usuario tiene en pantalla. Para un .mdj en disco usa staruml_ver_visual.',
       obj({'diagrama': S(description='Id o nombre del diagrama en StarUML (default: el que esta en pantalla)'),
-           'salida': S(description='Ruta opcional para guardar el PNG (termina en .png)')}),
+           'salida': S(description='Ruta opcional para guardar el PNG (termina en .png)'),
+           'max_lado': N(description='Lado maximo en pixeles (default 1600; se reduce con Chrome si esta)')}),
       rw('Imagen desde StarUML abierto', destructive=True))
 def t_vivo_imagen(a):
     dg = a.get('diagrama')
@@ -185,14 +186,13 @@ def t_vivo_imagen(a):
             raise M.MdjError('StarUML no tiene ningun diagrama en pantalla')
         info = {'id': actual['id'], 'name': actual.get('nombre'), 'type': actual.get('tipo')}
     datos = _vivo(V.imagen, info['id']) or ''
-    png = base64.b64decode(datos)
-    tam = R._png_tamano(png)
     destino = R._validar_salida_png(a.get('salida'))
+    png, tam = R.reducir_png(base64.b64decode(datos), a.get('max_lado', 1600))
     if destino:
         with open(destino, 'wb') as f:
             f.write(png)
     texto = {'diagrama': info.get('name'), 'id': info['id'], 'tipo': info.get('type'), 'tamano_px': tam,
-             'guardado_en': destino}
+             'tamano_entregado_px': R._png_tamano(png), 'guardado_en': destino}
     return {'__content__': [{'type': 'text', 'text': json.dumps(texto, ensure_ascii=False, indent=2)},
                             {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(png).decode()}]}
 

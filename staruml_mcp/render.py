@@ -843,6 +843,26 @@ def _png_tamano(png):
     return [int.from_bytes(png[16:20], 'big'), int.from_bytes(png[20:24], 'big')]
 
 
+def reducir_png(png, max_lado=1600):
+    """PNG con su lado mayor a lo mas max_lado (StarUML 8.1 da la imagen en vivo a resolucion de pantalla Retina: un
+    diagrama grande pesa decenas de MB). Se reduce con Chrome envolviendo el PNG en un SVG; sin Chrome se devuelve tal
+    cual. Devuelve (png, tamano_original)."""
+    tam = _png_tamano(png)
+    max_lado = _validar_max_lado(max_lado)
+    if not max_lado or max(tam) <= max_lado or not chrome_bin():
+        return png, tam
+    carpeta = tempfile.mkdtemp(prefix='staruml_vivo_')
+    try:
+        svg = os.path.join(carpeta, 'vivo.svg')
+        with open(svg, 'w', encoding='utf-8') as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{tam[0]}" height="{tam[1]}">'
+                    f'<image width="{tam[0]}" height="{tam[1]}" href="data:image/png;base64,'
+                    f'{base64.b64encode(png).decode()}"/></svg>')
+        return recortar(svg, max_lado=max_lado)['png'], tam
+    finally:
+        shutil.rmtree(carpeta, ignore_errors=True)
+
+
 def _png_en_vivo(mdj, dg, fuente):
     """PNG del diagrama dibujado por StarUML abierto, si tiene este archivo sin cambios sin guardar (asi lo que se ve
     es lo que hay en el disco). None si no se puede y fuente es 'auto'."""
@@ -884,7 +904,7 @@ def ver_visual(mdj, diagrama, salida=None, max_lado=1600, formato='png', forzar=
     dg_nombre = dg.get('name') or ''
     png = _png_en_vivo(mdj, dg, fuente)
     if png is not None:
-        tam = _png_tamano(png)
+        png, tam = reducir_png(png, max_lado)
         if destino:
             _validar_salida_png(destino)
             with open(destino, 'wb') as f:
