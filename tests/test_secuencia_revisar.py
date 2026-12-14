@@ -40,8 +40,12 @@ def test_modelo_de_ejemplo_sin_problemas_y_no_escribe(modelo):
     antes = md5(modelo)
     r = ok(tool('mdj_secuencia_revisar', archivo=modelo, clases='cu_1'))
     assert r['resumen']['problemas'] == 0 and r['resumen']['mensajes'] == 8
-    # las asociaciones de ejemplo solo navegan hacia adelante: el regreso a la pantalla es aviso, no problema
-    assert ('relacion', 7) in revisiones(r, 'avisos')
+    # las asociaciones de ejemplo solo navegan hacia adelante; que el control muestre la pantalla (7) y que la pantalla
+    # le muestre algo al actor (8) no necesitan flecha de regreso: no se avisa
+    avisos = revisiones(r, 'avisos')
+    assert ('relacion', 7) not in avisos and ('relacion', 8) not in avisos
+    # la primera pantalla no dice como se abre (no hay una nota al inicio): aviso
+    assert ('pantallas', 1) in avisos
     # sin operaciones en el control no se revisan sus mensajes: un solo aviso general
     assert any(a['revision'] == 'metodos' for a in r['generales']['avisos'])
     assert md5(modelo) == antes

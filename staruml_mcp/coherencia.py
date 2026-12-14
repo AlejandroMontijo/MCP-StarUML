@@ -3,12 +3,19 @@
 # vistas incompletas; eso no se repite aqui. Aqui se cruza cada secuencia con el modelo y sus relaciones:
 #  1. lifelines con tipo y que ese tipo exista (y, si se da un diagrama de clases, que este dibujado en el)
 #  2. cada mensaje entre tipos distintos necesita una relacion en el modelo (asociacion, herencia, dependencia o
-#     realizacion); si la asociacion solo navega al reves o no navega, es aviso
+#     realizacion); si la asociacion solo navega al reves o no navega, es aviso (salvo del control a una boundary,
+#     que abre pantallas sin flecha de regreso, y de una pantalla al actor que la usa)
 #  3. los mensajes al control (o a toda clase con operaciones) deben ser operaciones suyas con sus parametros
 #  4. argumentos que no salen de ningun lado (avisos)
 #  5. cada reply regresa a quien hizo la llamada, mientras esa llamada sigue abierta (pila de llamadas; en un
 #     fragmento alt o par, una reply en otra rama no se marca)
 #  6. clases del diagrama de clases que no aparecen en ninguna secuencia
+#  7. en analisis, el actor solo le habla a la pantalla que esta a la vista: la de entrada (con una nota que diga
+#     desde donde se abre) o la ultima que mostro el control; cada vuelta de un loop termina en la pantalla donde
+#     empieza la siguiente. La interfaz de un sistema externo (una boundary que el modelo asocia con otro actor) no
+#     cambia lo que ve el actor
+#  8. un flujo alterno empieza en el paso donde se desvia del flujo basico de su paquete y, hasta desviarse, sigue
+#     los mismos mensajes que el (sin saltarse ninguno)
 import difflib
 import re
 import unicodedata
@@ -531,6 +538,301 @@ def _modelos_dibujados(dg):
 
 
 # ---------------------------------------------------------------------------
+# Flujos de analisis: pantallas a la vista y alternos desde el desvio
+# ---------------------------------------------------------------------------
+
+# cu_2_FA1, "flujo alterno sin unidad": alterno; cu_2_FB, "flujo basico", "happy path": basico
+_ALTERNO = re.compile(r'(?:^|[\W_])FA\d*(?=$|[\W_])|altern', re.I)
+_BASICO = re.compile(r'(?:^|[\W_])FB(?=$|[\W_])|b[aá]sic|happy|flujo\s+principal', re.I)
+GRUPOS = ('UMLPackage', 'UMLModel', 'UMLSubsystem', 'Project')
+
+
+def tipo_de_flujo(dg, it):
+    """'basico', 'alterno' o None, por el nombre del diagrama o, si no lo dice, por el de su interaccion."""
+    for nombre in (dg.get('name'), it.get('name')):
+        if _ALTERNO.search(_txt(nombre)):
+            return 'alterno'
+        if _BASICO.search(_txt(nombre)):
+            return 'basico'
+    return None
+
+
+def _grupo(doc, i):
+    """El paquete donde vive la interaccion (el de su caso de uso): ahi estan su flujo basico y sus alternos."""
+    p, vistos = doc.parent.get(i), set()
+    while p and p not in vistos:
+        vistos.add(p)
+        if (doc.ids.get(p) or {}).get('_type') in GRUPOS:
+            return p
+        p = doc.parent.get(p)
+    return None
+
+
+def _infos_lifelines(doc, idx, it):
+    lls = {}
+    for ll in it.get('participants') or []:
+        if isinstance(ll, dict) and ll.get('_type') == 'UMLLifeline' and ll.get('_id'):
+            lls[ll['_id']] = _lifeline(doc, idx, ll)
+    _etiquetas(lls)
+    return lls
+
+
+def _mensajes_flujo(doc, dg, it, lls):
+    """Los mensajes con lo que hace falta para seguir el flujo: numero, quien manda y quien recibe (lifeline, tipo y
+    como se llama), operacion, si es reply y la altura de su linea en el dibujo (None si no tiene vista). La firma
+    compara mensajes de diagramas distintos: tipos de los extremos, operacion (sin argumentos) y si es reply."""
+    ys = {}
+    for v in dg.get('ownedViews') or []:
+        if isinstance(v, dict) and v.get('_type') == 'UMLSeqMessageView' and _ref(v.get('model')):
+            pts = _puntos(v.get('points'))
+            if pts:
+                ys[_ref(v['model'])] = pts[0][1]
+
+    def clave(i, info):
+        return info['tipo']['_id'] if info.get('tipo') is not None else ('lifeline', _norm(info.get('nombre')) or i)
+
+    out = []
+    for n, m in enumerate([m for m in it.get('messages') or [] if isinstance(m, dict)], 1):
+        sid, tid = _ref(m.get('source')), _ref(m.get('target'))
+        s, t = lls.get(sid) or {}, lls.get(tid) or {}
+        op, _, _, texto = _partes(doc, m)
+        rep = m.get('messageSort') == 'reply'
+        out.append({'n': n, 'id': m.get('_id'), 'sid': sid, 'tid': tid, 'ks': s.get('kind', '?'),
+                    'kt': t.get('kind', '?'), 'es': s.get('etiqueta') or doc.name_of(sid),
+                    'et': t.get('etiqueta') or doc.name_of(tid), 'firma': (clave(sid, s), clave(tid, t), _norm(op), rep),
+                    'texto': texto, 'rep': rep, 'sort': m.get('messageSort'), 'y': ys.get(m.get('_id'))})
+    return out
+
+
+def _es_paso(m):
+    """Un paso del flujo empieza cuando el actor le pide algo a una pantalla."""
+    return m['ks'] == 'actor' and m['kt'] == 'boundary' and not m['rep']
+
+
+def _muestra(m):
+    """Si el mensaje pone la pantalla a la vista: una llamada de alguien del sistema (el control) a una boundary."""
+    return m['kt'] == 'boundary' and m['ks'] != 'actor' and not m['rep'] and m['sort'] != 'deleteMessage'
+
+
+def _pasos(msgs):
+    """Los mensajes partidos en pasos; lo que va antes del primer mensaje del actor es un paso aparte."""
+    pasos = []
+    for m in msgs:
+        if _es_paso(m) or not pasos:
+            pasos.append([])
+        pasos[-1].append(m)
+    return pasos
+
+
+def _prefijo(a, b):
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    return k
+
+
+class _Flujos:
+    """Los flujos basicos de cada paquete, para revisar sus alternos. Se buscan en todo el archivo (no solo en las
+    secuencias pedidas) y una sola vez."""
+
+    def __init__(self, doc, idx):
+        self.doc, self.idx, self._basicos, self._mensajes = doc, idx, None, {}
+
+    def basico_de(self, dg, it):
+        """(nombre del diagrama, mensajes) del flujo basico del paquete de la interaccion, o None."""
+        if self._basicos is None:
+            self._basicos = {}
+            for d in self.doc.diagrams():
+                if d.get('_type') != 'UMLSequenceDiagram':
+                    continue
+                try:
+                    i = M.interaction_of(self.doc, d)
+                except MdjError:
+                    continue
+                if i.get('messages') and tipo_de_flujo(d, i) == 'basico' and M.secuencia_de_analisis(self.doc, d):
+                    self._basicos.setdefault(_grupo(self.doc, i['_id']), []).append((d, i))
+        cands = [(d, i) for d, i in self._basicos.get(_grupo(self.doc, it['_id']), []) if i['_id'] != it['_id']]
+        if not cands:
+            return None
+        d, i = max(cands, key=lambda c: _prefijo(_txt(c[0].get('name')), _txt(dg.get('name'))))  # cu_2_FB para cu_2_FA1
+        if i['_id'] not in self._mensajes:
+            self._mensajes[i['_id']] = _mensajes_flujo(self.doc, d, i, _infos_lifelines(self.doc, self.idx, i))
+        return d.get('name'), self._mensajes[i['_id']]
+
+
+def _como_mostrar(etiqueta):
+    """Nombre de ejemplo del mensaje que abre una pantalla: BC_RegistroMantenimiento -> mostrarRegistroMantenimiento,
+    Pantalla Pedido -> mostrarPantallaPedido."""
+    base = re.sub(r'^[A-Z]{1,3}_', '', _txt(etiqueta).split(':')[-1].strip())
+    palabras = re.findall(r'[^\W_]+', base)
+    return 'mostrar' + (''.join(p[:1].upper() + p[1:] for p in palabras) or 'X')
+
+
+def _duenos(doc, idx, lls, msgs):
+    """Que actores de la secuencia ven cada boundary: los que le hablan, a los que ella les habla y los que el modelo
+    asocia con su tipo. {boundary: actores}. Una boundary que el modelo asocia solo con actores que no estan en la
+    secuencia (la interfaz de un sistema externo) queda con un conjunto vacio: lo que el control le mande no cambia lo
+    que ve el actor. La que no tiene nada de esto no esta en el resultado."""
+    out = {}
+    for m in msgs:
+        if m['rep']:
+            continue
+        if m['ks'] == 'actor' and m['kt'] == 'boundary':
+            out.setdefault(m['tid'], set()).add(m['sid'])
+        elif m['ks'] == 'boundary' and m['kt'] == 'actor':
+            out.setdefault(m['sid'], set()).add(m['tid'])
+    tipos = {i: info['tipo']['_id'] for i, info in lls.items() if info.get('tipo') is not None}
+    actores = [i for i, info in lls.items() if info.get('kind') == 'actor' and i in tipos]
+    for b, info in lls.items():
+        if info.get('kind') != 'boundary' or b not in tipos:
+            continue
+        del_modelo = {y for y in idx.asociadas(tipos[b]) if doc.kind(doc.ids.get(y)) == 'actor'}
+        if del_modelo:
+            out.setdefault(b, set()).update(a for a in actores if del_modelo & set(idx.linaje(tipos[a])))
+    return out
+
+
+def _pantallas(doc, idx, dg, it, lls, msgs, basico):
+    """Que el actor solo le hable a la pantalla que esta a la vista: la de entrada (una nota al inicio dice desde
+    donde se abre o, en un alterno, es la del paso del flujo basico donde empieza) o la ultima que mostro el
+    control. Y que cada vuelta de un loop termine en la pantalla donde empieza la siguiente.
+    [(lista, mensaje, explicacion)]."""
+    out = []
+    duenos = _duenos(doc, idx, lls, msgs)
+    usan = {m['sid'] for m in msgs if _es_paso(m)}  # actores que usan pantallas en esta secuencia
+    notas = [v['top'] for v in dg.get('ownedViews') or []
+             if isinstance(v, dict) and v.get('_type') == 'UMLNoteView' and _num(v, 'top')]
+    del_basico = {(m['firma'][1], m['firma'][2]) for m in (basico[1] if basico else []) if _es_paso(m)}
+    vista, abiertas, tras = {}, set(), {}  # actor -> (pantalla, desde que mensaje, como se llama)
+    ultimo = None  # actor del paso en curso
+    for m in msgs:
+        if _muestra(m):
+            abiertas.add(m['tid'])
+            quienes = duenos.get(m['tid'])
+            if quienes is None:  # nada dice de quien es: la ve el actor del paso en curso
+                quienes = {ultimo} if ultimo else (usan if len(usan) == 1 else ())
+            for a in quienes:
+                vista[a] = (m['tid'], m['n'], m['et'])
+        elif _es_paso(m):
+            a, b = m['sid'], m['tid']
+            ultimo = a
+            actual = vista.get(a)
+            if actual is None:
+                nota = m['y'] is not None and any(t < m['y'] for t in notas)
+                if not nota and (m['firma'][1], m['firma'][2]) not in del_basico:
+                    out.append(('avisos', m, f'{m["es"]} empieza en {m["et"]}, pero el diagrama no dice como se abre: '
+                                'si es la pantalla de entrada, pon al inicio una nota que diga desde donde se abre (p. '
+                                'ej. desde el menu principal); si no, falta el mensaje del control que la muestra'))
+            elif actual[0] != b:
+                falta = (f'falta que el control vuelva a mostrar {m["et"]} antes de que el actor la use' if b in abiertas
+                         else f'falta que el control la muestre antes (p. ej. {_como_mostrar(m["et"])}); en analisis '
+                         'cada pantalla se abre antes de recibir mensajes')
+                que = 'que no se ha abierto: ' if b not in abiertas else ''
+                out.append(('problemas', m, f'{m["es"]} le manda {m["texto"]} a {m["et"]}, {que}la pantalla a la vista '
+                            f'es {actual[2]} (desde el mensaje {actual[1]}); {falta}'))
+            if actual is None or actual[0] != b:
+                vista[a] = (b, m['n'], m['et'])
+            abiertas.add(b)
+        tras[m['n']] = dict(vista)
+    hay, ubic = _fragmentos(dg, it)
+    loops = {}
+    for m in msgs if hay else []:
+        for f in ubic.get(m['id']) or {}:
+            if (doc.ids.get(f) or {}).get('interactionOperator') == 'loop':
+                loops.setdefault(f, []).append(m)
+    for f, ms in loops.items():
+        primero = next((m for m in ms if _es_paso(m)), None)
+        if primero is None or any(_muestra(x) and x['tid'] == primero['tid'] and x['n'] < primero['n'] for x in ms):
+            continue  # la vuelta empieza mostrando la pantalla
+        fin = tras.get(ms[-1]['n'], {}).get(primero['sid'])
+        if fin and fin[0] != primero['tid']:
+            out.append(('problemas', primero, f'En el loop "{(doc.ids.get(f) or {}).get("name") or "loop"}" cada vuelta '
+                        f'empieza con {primero["texto"]} en {primero["et"]}, pero al terminar la vuelta (mensaje '
+                        f'{ms[-1]["n"]}) la pantalla a la vista es {fin[2]}: falta que el control vuelva a mostrar '
+                        f'{primero["et"]} al final de cada vuelta'))
+    return out
+
+
+def _alterno(msgs, basico):
+    """Que un flujo alterno empiece en el paso donde se desvia del basico (sin repetir los pasos de antes) y que,
+    hasta desviarse, siga los mismos mensajes que el. [(lista, mensaje, explicacion)]."""
+    out = []
+    nombre_b, mb = basico
+    pa, pb = _pasos(msgs), _pasos(mb)
+    fa, fb = [tuple(m['firma'] for m in p) for p in pa], [tuple(m['firma'] for m in p) for p in pb]
+    mejor = None  # (pasos iguales seguidos desde el primero del alterno, donde empiezan en el basico)
+    for j in range(len(fb)):
+        r = 0
+        while r < len(fa) and j + r < len(fb) and fa[r] == fb[j + r]:
+            r += 1
+        if r and (mejor is None or r > mejor[0]):
+            mejor = (r, j)
+    if mejor:
+        r, j = mejor
+        desde, hasta = pb[j][0]['n'], pb[j + r - 1][-1]['n']
+        if r == len(fa):
+            out.append(('avisos', pa[0][0], f'Sus mensajes son los {desde} a {hasta} de {nombre_b}, sin cambio: no '
+                        'muestra en que se desvia del flujo basico'))
+            return out
+        sig = pa[r][0]
+        out.append(('problemas', pa[0][0], f'Repite {_cuantos(r, "paso")} del flujo basico antes de desviarse: los '
+                    f'mensajes 1 a {pa[r - 1][-1]["n"]} son los {desde} a {hasta} de {nombre_b}. Un flujo alterno '
+                    f'empieza en el paso donde se desvia (aqui, el mensaje {sig["n"]}: {sig["texto"]}), con una nota '
+                    'que diga de que paso del flujo basico sale'))
+        dev, jb = r, j + r
+    else:
+        dev = 0
+        jb = next((k for k, p in enumerate(pb) if p[0]['firma'] == pa[0][0]['firma']), None) if pa else None
+    if jb is None or jb >= len(pb) or dev >= len(pa) or pa[dev][0]['firma'] != pb[jb][0]['firma']:
+        return out
+    # hasta el desvio, los mismos mensajes que el paso del basico: los que se salta se marcan
+    a, b, p = pa[dev], pb[jb], 0
+    for m in a:
+        if p < len(b) and m['firma'] == b[p]['firma']:
+            p += 1
+            continue
+        q = next((x for x in range(p + 1, len(b)) if b[x]['firma'] == m['firma']), None)
+        if q is None:
+            break  # aqui se desvia
+        saltados = b[p:q]
+        out.append(('avisos', m, f'Antes de desviarse se salta {", ".join(x["texto"] for x in saltados)} (mensaje'
+                    f'{"s" if len(saltados) > 1 else ""} {", ".join(str(x["n"]) for x in saltados)} de {nombre_b}): '
+                    'hasta el desvio, un flujo alterno sigue los mismos mensajes que el basico'))
+        p = q + 1
+    return out
+
+
+def _revisar_flujo(doc, idx, dg, it, lls, flujos):
+    """Revisiones de flujo de una secuencia de analisis (7 y 8 del encabezado): (problemas, avisos)."""
+    probs, avisos = [], []
+    if not M.secuencia_de_analisis(doc, dg):
+        return probs, avisos
+    lls = lls if lls is not None else _infos_lifelines(doc, idx, it)
+    msgs = _mensajes_flujo(doc, dg, it, lls)
+    basico = flujos.basico_de(dg, it) if tipo_de_flujo(dg, it) == 'alterno' else None
+    hallazgos = [('pantallas',) + h for h in _pantallas(doc, idx, dg, it, lls, msgs, basico)]
+    if basico:
+        hallazgos += [('alternos',) + h for h in _alterno(msgs, basico)]
+    for revision, lista, m, explicacion in hallazgos:
+        (probs if lista == 'problemas' else avisos).append({'diagrama': dg.get('name'), 'n': m['n'],
+                                                            'mensaje': m['texto'], 'revision': revision,
+                                                            'explicacion': explicacion})
+    probs.sort(key=lambda h: h['n'])
+    avisos.sort(key=lambda h: h['n'])
+    return probs, avisos
+
+
+def revisar_flujo(doc, diagrama):
+    """Solo las revisiones de flujo (pantallas a la vista y alterno desde el desvio) de una secuencia de analisis;
+    mdj_secuencia_generar las incluye en su respuesta. Una secuencia de diseno no tiene nada que revisar aqui."""
+    dg = _diagrama(doc, diagrama, 'UMLSequenceDiagram', 'diagrama de secuencia')
+    it = M.interaction_of(doc, dg)
+    idx = _Indice(doc)
+    probs, avisos = _revisar_flujo(doc, idx, dg, it, None, _Flujos(doc, idx))
+    return {'problemas': probs, 'avisos': avisos}
+
+
+# ---------------------------------------------------------------------------
 # Revision
 # ---------------------------------------------------------------------------
 
@@ -641,8 +943,9 @@ def revisar_secuencias(doc, secuencias=None, clases=None, metodos='control', par
         dibujados = _modelos_dibujados(dg_clases)
     idx = _Indice(doc)
     usadas, tipos_vistos = set(), {}  # ids de operaciones que reciben algun mensaje; tipos de las lifelines
-    salida = [_revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, set(dibujados), usadas, tipos_vistos)
-              for dg, it in pares]
+    flujos = _Flujos(doc, idx)
+    salida = [_revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, set(dibujados), usadas, tipos_vistos,
+                           flujos) for dg, it in pares]
     generales = {'problemas': [], 'avisos': []}
     res = {'secuencias': salida}
     # operaciones que no recibe ningun mensaje
@@ -717,7 +1020,7 @@ def _sin_origen(faltan, es, ts, tt, rep, idx, conocidos):
             'asociada' + (parecidos or ' (si es un valor fijo, va en MAYUSCULAS o entre comillas)'))
 
 
-def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, usadas, tipos_vistos):
+def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, usadas, tipos_vistos, flujos=None):
     nombre_dg = dg.get('name')
     probs, avisos = [], []
     con_vistas = bool(dg.get('ownedViews'))  # mdj_validar solo revisa las secuencias con vistas
@@ -758,6 +1061,10 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
     pendientes, cerradas = [], []
     hay_fragmentos, ubic = _fragmentos(dg, it)
     msgs = [m for m in it.get('messages') or [] if isinstance(m, dict)]
+    # actores que le piden cosas a las pantallas en esta secuencia (el principal, no un servicio externo)
+    usan_pantallas = {_ref(m.get('source')) for m in msgs if m.get('messageSort') != 'reply'
+                      and (lls.get(_ref(m.get('source'))) or {}).get('kind') == 'actor'
+                      and (lls.get(_ref(m.get('target'))) or {}).get('kind') == 'boundary'}
     for n, m in enumerate(msgs, 1):
         sid, tid = _ref(m.get('source')), _ref(m.get('target'))
         s, t = lls.get(sid), lls.get(tid)
@@ -779,7 +1086,11 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
                 if r == 'ninguna':
                     hallazgo(probs, 'relacion', f'{ts.get("name")} y {tt.get("name")} no tienen ninguna relacion en '
                              'el modelo (asociacion, herencia, dependencia o realizacion) que permita este mensaje')
-                elif r == 'contraria':
+                elif r == 'contraria' and (s['kind'], t['kind']) != ('control', 'boundary') \
+                        and not (s['kind'] == 'boundary' and tid in usan_pantallas):
+                    # el control abre pantallas (mostrarX) y les regresa datos, y la pantalla le muestra cosas al actor
+                    # que la usa, sin flecha de regreso: pedirla lleva a asociaciones con flecha en los dos sentidos,
+                    # que mdj_validar avisa. A un actor secundario (un servicio externo) si se le llama por la flecha
                     hallazgo(avisos, 'relacion', f'La asociacion entre {ts.get("name")} y {tt.get("name")} solo '
                              f'navega de {tt.get("name")} a {ts.get("name")}; el mensaje va al reves')
                 elif r == 'cerrada':
@@ -897,4 +1208,8 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
         if sid in recibidos and asignacion:
             recibidos[sid].agregar(asignacion)
 
+    # 7 y 8. flujo de analisis: pantallas a la vista y alterno desde el desvio
+    fp, fa = _revisar_flujo(doc, idx, dg, it, lls, flujos or _Flujos(doc, idx))
+    probs.extend(fp)
+    avisos.extend(fa)
     return {'diagrama': nombre_dg, 'mensajes': len(msgs), 'problemas': probs, 'avisos': avisos}
