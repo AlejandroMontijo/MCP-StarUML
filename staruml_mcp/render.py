@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -843,22 +844,50 @@ def _png_tamano(png):
     return [int.from_bytes(png[16:20], 'big'), int.from_bytes(png[20:24], 'big')]
 
 
+def _png_con_alfa(png):
+    """Si el PNG trae canal alfa (tipo de color 4 o 6) o transparencia (tRNS): StarUML 8.1 lo da asi, sin fondo."""
+    return len(png) > 25 and (png[25] in (4, 6) or b'tRNS' in png[:4096])
+
+
+FONDO_CLARO, FONDO_OSCURO = '#ffffff', '#1e1e1e'
+
+
+def tema_oscuro():
+    """Si StarUML dibuja con el tema oscuro: sigue al del sistema (macOS: AppleInterfaceStyle = Dark).
+    STARUML_MCP_TEMA=claro|oscuro manda."""
+    t = os.environ.get('STARUML_MCP_TEMA', '').strip().lower()
+    if t in ('claro', 'oscuro'):
+        return t == 'oscuro'
+    if sys.platform != 'darwin' or not shutil.which('defaults'):
+        return False
+    try:
+        r = subprocess.run(['defaults', 'read', '-g', 'AppleInterfaceStyle'], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip().lower() == 'dark'
+
+
 def reducir_png(png, max_lado=1600):
     """PNG con su lado mayor a lo mas max_lado (StarUML 8.1 da la imagen en vivo a resolucion de pantalla Retina: un
-    diagrama grande pesa decenas de MB). Se reduce con Chrome envolviendo el PNG en un SVG; sin Chrome se devuelve tal
-    cual. Devuelve (png, tamano_original)."""
+    diagrama grande pesa decenas de MB) y con fondo. StarUML la da sin fondo y con los colores de su tema: en el
+    oscuro las lineas son claras y sobre blanco no se ven, asi que va sobre el fondo de su tema (FONDO_OSCURO o
+    FONDO_CLARO). Se hace con Chrome envolviendo el PNG en un SVG; sin Chrome se devuelve tal cual.
+    Devuelve (png, tamano_original)."""
     tam = _png_tamano(png)
     max_lado = _validar_max_lado(max_lado)
-    if not max_lado or max(tam) <= max_lado or not chrome_bin():
+    reducir = bool(max_lado) and max(tam) > max_lado
+    fondo = (FONDO_OSCURO if tema_oscuro() else FONDO_CLARO) if _png_con_alfa(png) else None
+    if not (reducir or fondo) or not chrome_bin():
         return png, tam
     carpeta = tempfile.mkdtemp(prefix='staruml_vivo_')
     try:
         svg = os.path.join(carpeta, 'vivo.svg')
+        rect = f'<rect width="{tam[0]}" height="{tam[1]}" fill="{fondo}"/>' if fondo else ''
         with open(svg, 'w', encoding='utf-8') as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{tam[0]}" height="{tam[1]}">'
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{tam[0]}" height="{tam[1]}">{rect}'
                     f'<image width="{tam[0]}" height="{tam[1]}" href="data:image/png;base64,'
                     f'{base64.b64encode(png).decode()}"/></svg>')
-        return recortar(svg, max_lado=max_lado)['png'], tam
+        return recortar(svg, max_lado=max_lado if reducir else None)['png'], tam
     finally:
         shutil.rmtree(carpeta, ignore_errors=True)
 
