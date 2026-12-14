@@ -64,7 +64,7 @@ En la columna **Tipo**:
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
-| `staruml_estado` | lectura | Dice si StarUML está abierto y dónde están su CLI (con su versión), Chrome y la carpeta de respaldos. `staruml_abierto` es `null` si no se pudo revisar. |
+| `staruml_estado` | lectura | Dice si StarUML está abierto y dónde están su CLI (con su versión), Chrome y la carpeta de respaldos. `staruml_abierto` es `null` si no se pudo revisar. Con la API de StarUML encendida, `en_vivo` dice qué archivo tiene abierto y si tiene cambios sin guardar. |
 | `staruml_reglas` | lectura | Devuelve las convenciones de trabajo de [`docs/reglas.md`](docs/reglas.md). |
 | `mdj_resumen` | lectura | Lista los diagramas (tipo, nombre, id, cuántas vistas, cuál abre por defecto) y cuenta las clases por estereotipo. |
 | `mdj_modelo` | lectura | Clases y actores con estereotipo, atributos, métodos y documentación; asociaciones con multiplicidades, roles y navegabilidad; generalizaciones y dependencias. |
@@ -82,9 +82,20 @@ En la columna **Tipo**:
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
 | `staruml_exportar` | cambia | Exporta a SVG, PNG, JPEG o PDF con el CLI de StarUML. Elige el diagrama por id, así que funciona con nombres repetidos o con caracteres raros; el archivo lleva el nombre del diagrama (los repetidos, `nombre__id`). Sobrescribe archivos con el mismo nombre. |
-| `staruml_ver_visual` | cambia | Exporta un diagrama y lo devuelve como imagen PNG. Guarda una caché en la carpeta temporal y, si se pide, una copia en `salida` (debe ser `.png`; nunca reemplaza otro tipo de archivo). |
+| `staruml_ver_visual` | cambia | Devuelve un diagrama como imagen PNG. Si StarUML tiene abierto ese archivo sin cambios sin guardar y su API está encendida, la dibuja StarUML mismo (más rápido, sin CLI ni Chrome); si no, lo exporta con el CLI. `fuente` (`auto`, `vivo` o `cli`) lo elige y la respuesta dice cuál se usó. Guarda una caché en la carpeta temporal y, si se pide, una copia en `salida` (debe ser `.png`; nunca reemplaza otro tipo de archivo). |
 | `svg_revisar` | lectura | Revisa un SVG exportado: líneas que cruzan cajas, notas o textos, etiquetas encimadas y textos que se salen. Lee el SVG de StarUML 7 y el de StarUML 8 y da lo mismo con los dos. |
 | `svg_recortar` | cambia | Recorta una zona de un SVG a PNG con Chrome. La `salida` debe ser `.png` y la zona debe caer dentro del SVG. |
+
+### StarUML abierto (modo en vivo)
+
+Usan la API local de StarUML 8.1 o más nueva (**Preferencias > API Server**, puerto `58321`). La primera vez StarUML
+pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura hasta que StarUML se reinicia.
+
+| Herramienta | Tipo | Qué hace |
+|---|---|---|
+| `staruml_vivo_info` | lectura | Archivo abierto, si tiene cambios sin guardar, versión, el diagrama que está en pantalla y todos los diagramas con su id. |
+| `staruml_vivo_imagen` | cambia | PNG de un diagrama (por id o nombre; sin él, el que está en pantalla) tal como se ve en StarUML, con lo que no se ha guardado. Con `salida` guarda una copia `.png`. |
+| `staruml_vivo_script` | cambia | Ejecuta JavaScript en StarUML (Script Console) y devuelve el resultado y la consola. Lo que cambie con `app.engine` o `app.factory` se puede deshacer en StarUML y queda sin guardar hasta que el usuario guarde. |
 
 ### Código
 
@@ -128,8 +139,11 @@ En la columna **Tipo**:
 
 ## Seguridad al escribir
 
-1. **StarUML abierto:** las herramientas que escriben el `.mdj` se niegan si la aplicación de StarUML está abierta o si
-   no se puede comprobar. Se puede pasar `forzar: true` cuando se sabe que StarUML no tiene ese archivo cargado.
+1. **StarUML abierto:** si StarUML tiene abierto ese mismo `.mdj`, sin cambios sin guardar y con su API encendida, la
+   herramienta escribe el archivo y StarUML lo vuelve a abrir solo; luego se revisa que StarUML tenga todos los
+   elementos del archivo (`staruml_en_vivo` en la respuesta: `recargado`, `metodo` y lo que no cuadró). Si tiene cambios
+   sin guardar, otro archivo, la API apagada o no se puede comprobar, no escribe. Se puede pasar `forzar: true` cuando
+   se sabe que StarUML no tiene ese archivo cargado.
 2. **Respaldo:** antes de cada guardado se copia el archivo a `respaldos/` y se compara byte por byte.
 3. **Formato de StarUML:** se guarda igual que StarUML (UTF-8, tabuladores, saltos `\n`), así que el archivo abre sin
    cambios de formato.
@@ -151,6 +165,9 @@ En la columna **Tipo**:
 | `STARUML_MCP_CHROME_TIMEOUT` | `30` | Segundos máximos de una conversión con Chrome. |
 | `STARUML_MCP_LOG_LEVEL` | `WARNING` | Detalle de la bitácora por `stderr`: `DEBUG`, `INFO`, `WARNING` o `ERROR`. |
 | `STARUML_MCP_ALLOWED_DIRS` | — | Carpetas permitidas, separadas por `:` (`;` en Windows). Si se define, ninguna ruta puede quedar fuera. |
+| `STARUML_MCP_API` | `1` | `0` apaga el modo en vivo: el MCP no le habla a StarUML abierto. |
+| `STARUML_MCP_API_PORT` | `58321` | Puerto de la API de StarUML, si se cambió en sus preferencias. |
+| `STARUML_MCP_API_TIMEOUT` | `60` | Segundos máximos de una llamada a la API de StarUML. |
 
 Las rutas relativas de `salida`, `carpeta`, `carpeta_salida` y `ruta_codigo` se toman desde la carpeta del `.mdj`.
 
