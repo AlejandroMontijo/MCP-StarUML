@@ -143,7 +143,9 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
    herramienta escribe el archivo y lo carga en StarUML; luego se revisa que StarUML tenga todos los elementos del
    archivo (`staruml_en_vivo` en la respuesta: `recargado`, `metodo` y lo que no cuadró). StarUML 8.1 puede quedar sin
    el archivo asociado: el MCP lo sigue reconociendo, pero para guardar desde StarUML hay que usar File > Save As y
-   elegir el mismo archivo (la respuesta lo avisa en `aviso`). Si tiene cambios
+   elegir el mismo archivo (la respuesta lo avisa en `aviso`). Si StarUML tiene cambios sin guardar en ese archivo,
+   `forzar: true` respalda lo que StarUML tiene en memoria (`respaldos/<nombre>_staruml_sin_guardar_*.mdj`), escribe y
+   lo vuelve a cargar, descartando esos cambios en StarUML. Si tiene cambios
    sin guardar, otro archivo, la API apagada o no se puede comprobar, no escribe. Se puede pasar `forzar: true` cuando
    se sabe que StarUML no tiene ese archivo cargado.
 2. **Respaldo:** antes de cada guardado se copia el archivo a `respaldos/` y se compara byte por byte.

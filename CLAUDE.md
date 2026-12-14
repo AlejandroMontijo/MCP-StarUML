@@ -318,10 +318,13 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
   da `[{id, type, name, description}]`. `project:open` **ignora la ruta**: abre el selector de archivos y la API no
   contesta mientras está abierto, así que no se usa. `app.project` solo tiene getFilename, newProject, closeProject,
   loadFromJson e importFromJson (sin loadFromFile). Tras `loadFromJson` el proyecto puede quedar sin archivo
-  (`getFilename()` null): `recargar` intenta `app.project.filename = ruta` y, si no queda, el proceso recuerda ruta e
-  id del Project (`vivo._cargado`) para reconocerlo en la siguiente escritura; la respuesta avisa que guardar desde
-  StarUML pide Save As. `get_diagram_image_by_id` da el PNG a resolución Retina (un diagrama grande, ~15 MB):
-  `render.reducir_png` lo baja a `max_lado` con Chrome.
+  (`getFilename()` null) y asignar `app.project.filename` solo crea una propiedad suelta (no se usa): el proceso
+  recuerda ruta e id del Project (`vivo._cargado`) para reconocerlo en la siguiente escritura; la respuesta avisa que
+  guardar desde StarUML pide Save As. Después de `app.repository.undo()` StarUML deja `isModified()` en true: con
+  cambios sin guardar el MCP no escribe salvo con `forzar`, que respalda lo que StarUML tiene en memoria
+  (`writeObject`, `respaldos/<nombre>_staruml_sin_guardar_*.mdj`), escribe y vuelve a cargar.
+  `get_diagram_image_by_id` da el PNG a resolución Retina (un diagrama grande, ~15 MB): `render.reducir_png` lo baja a
+  `max_lado` con Chrome.
 - `staruml_ver_visual` pide la imagen a StarUML cuando tiene ese archivo sin cambios (`fuente`). Herramientas nuevas:
   `staruml_vivo_info`, `staruml_vivo_imagen`, `staruml_vivo_script`.
 - Pruebas: `tests/test_vivo.py` con `tests/staruml_api_falsa.py` (imita lo visto en la 8.1). `conftest.py` pone
