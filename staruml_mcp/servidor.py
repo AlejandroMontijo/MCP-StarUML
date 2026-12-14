@@ -627,7 +627,10 @@ def t_paquete_crear(a):
       'sysml_bloques, sysml_bloque_interno, sysml_parametrico) o el tipo de StarUML (mdj_catalogo los lista). '
       'Con por_defecto=true queda como el que abre StarUML.',
       obj({'archivo': ARCHIVO, 'tipo': S(), 'nombre': S(),
-           'dentro_de': S(description='Nombre o id del modelo, paquete u otro contenedor padre (default: el modelo raiz)'),
+           'dentro_de': S(description='Nombre o id del modelo, paquete u otro contenedor padre (default: el modelo raiz). '
+                                      'Secuencia: en un paquete crea colaboracion e interaccion; en una colaboracion, '
+                                      'otra interaccion que comparte sus roles; en un subsistema o clase, la interaccion '
+                                      'va directo en el y los roles son atributos suyos'),
            'por_defecto': B(description='Abrirlo por defecto al cargar el archivo (el que abria antes deja de hacerlo)'),
            'salida': SALIDA, 'forzar': FORZAR},
           ['archivo', 'tipo', 'nombre']), rw('Crear diagrama', destructive=True))
@@ -863,10 +866,48 @@ def t_atributos(a):
     return escribir(doc, a, {'quitados': quitados})
 
 
+@tool('mdj_vista_opciones', 'Cambia como se ven clases, interfaces o actores en un diagrama, como el menu Format de '
+      'StarUML: mostrar_atributos / mostrar_operaciones (suppressAttributes / suppressOperations), firma de las '
+      'operaciones (showOperationSignature) y notacion (icon, label, decoration, none). dentro pone la vista dentro de '
+      'otra en el dibujo (containerView; "" la saca) sin mover el elemento en el modelo. Rehace los compartimentos y, '
+      'si la caja tenia el alto justo, la ajusta. Sin diagrama cambia sus vistas en todos los diagramas.',
+      obj({'archivo': ARCHIVO, 'elementos': {'type': 'array', 'items': S(), 'description': 'Ids, nombres o Tipo:Nombre'},
+           'diagrama': S(description='Diagrama (opcional: si no, todos donde esta dibujado)'),
+           'mostrar_atributos': B(), 'mostrar_operaciones': B(), 'firma': B(),
+           'notacion': S(enum=list(M.NOTACIONES)),
+           'dentro': S(description='Elemento o vista que la contiene en ese diagrama ("" para sacarla); requiere diagrama'),
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'elementos']), rw('Opciones de vista', destructive=True))
+def t_vista_opciones(a):
+    doc = M.Doc(a['archivo'])
+    dg = doc.diagram(a['diagrama']) if a.get('diagrama') else None
+    dentro = None
+    if a.get('dentro') is not None:
+        if dg is None:
+            raise M.MdjError('dentro requiere diagrama')
+        dentro = doc.view_in(dg, a['dentro']) if a['dentro'] else False
+    res = []
+    for e in a['elementos']:
+        if dg is not None:
+            vistas = [doc.view_in(dg, e)]
+        else:
+            el = doc.find(e)
+            vistas = [v for _, v in doc.views_of(el['_id'])]
+            if not vistas:
+                raise M.MdjError(f'"{e}" no esta dibujado en ningun diagrama')
+        for v in vistas:
+            if dentro and dentro is v:
+                raise M.MdjError(f'"{e}" no puede ir dentro de si misma')
+            res.append({'elemento': e, 'vista': v['_id'],
+                        'cambios': M.opciones_vista(doc, v, a.get('mostrar_atributos'), a.get('mostrar_operaciones'),
+                                                    a.get('firma'), a.get('notacion'), dentro)})
+    return escribir(doc, a, {'vistas': res})
+
+
 @tool('mdj_operaciones', 'Pone las operaciones (metodos) de una clase o interfaz desde su texto UML: visibilidad '
       '(+ - # ~), nombre, parametros "(nombre: Tipo, otro: Tipo[*])", ": Retorno" y {static}, {abstract} o {query}; '
       'p. ej. "+buscarUnidades(estado: String, nombreEquipo: String): List<UnidadDTO>" o "+getInstance(): EquipoBO '
-      '{static}". modo exacto (default) deja solo esas; agregar solo agrega las que falten. Una que ya existe (mismo '
+      '{static}". "throws A, B" al final (antes de las {propiedades}) pone las excepciones que lanza (clases del '
+      'modelo). modo exacto (default) deja solo esas; agregar solo agrega las que falten. Una que ya existe (mismo '
       'nombre y tipos) conserva su id. Rehace el compartimento de operaciones en todas sus vistas. En analisis, '
       'boundary y actores no llevan metodos.',
       obj({'archivo': ARCHIVO, 'clase': S(description='Clase o interfaz (id, nombre, Tipo:Nombre o ruta)'),
@@ -883,14 +924,14 @@ def t_operaciones(a):
     return escribir(doc, a, {'agregadas': agregadas, 'quitadas': quitadas})
 
 
-EXTREMOS_ASOCIACION = ('UMLClass', 'UMLActor', 'UMLInterface')
+EXTREMOS_ASOCIACION = ('UMLClass', 'UMLActor', 'UMLInterface', 'UMLUseCase')
 
 
 def _extremo_asociacion(doc, spec, campo):
     try:
         return doc.find(spec, types=EXTREMOS_ASOCIACION)
     except M.MdjError as e:
-        raise M.MdjError(f'"{campo}": {e}. Los extremos de una asociacion son clases, actores o interfaces '
+        raise M.MdjError(f'"{campo}": {e}. Los extremos de una asociacion son clases, actores, interfaces o casos de uso '
                          '(para otros elementos usa mdj_relacion_crear o mdj_dibujar)') from None
 
 
@@ -906,10 +947,10 @@ def _duenio_asociacion(doc, spec):
                          'en un paquete o en un clasificador (clase, actor, interfaz...)') from None
 
 
-@tool('mdj_asociacion_crear', 'Crea una asociacion entre dos clases, actores o interfaces, con multiplicidades, roles y '
-      'navegabilidad ("hacia" = flecha al segundo, "ambos", "ninguno", "desde"). Si se da diagrama, tambien la dibuja '
-      'entre sus vistas con los puntos intermedios indicados.',
-      obj({'archivo': ARCHIVO, 'desde': S(), 'hacia': S(), 'mult_desde': S(), 'mult_hacia': S(), 'rol_desde': S(),
+@tool('mdj_asociacion_crear', 'Crea una asociacion entre dos clases, actores, interfaces o casos de uso (actor con su '
+      'caso de uso), con nombre, multiplicidades, roles y navegabilidad ("hacia" = flecha al segundo, "ambos", '
+      '"ninguno", "desde"). Si se da diagrama, tambien la dibuja entre sus vistas con los puntos intermedios indicados.',
+      obj({'archivo': ARCHIVO, 'desde': S(), 'hacia': S(), 'nombre': S(), 'mult_desde': S(), 'mult_hacia': S(), 'rol_desde': S(),
            'rol_hacia': S(), 'navegable': S(enum=['hacia', 'ambos', 'ninguno', 'desde']), 'duenio': S(),
            'diagrama': S(), 'puntos': PUNTOS, 'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'desde', 'hacia']),
       rw('Crear asociacion'))
@@ -923,6 +964,8 @@ def t_asoc_crear(a):
     du = _duenio_asociacion(doc, a['duenio']) if a.get('duenio') else x
     asoc = M.asociacion_crear(doc, x, y, a.get('mult_desde', ''), a.get('mult_hacia', ''), a.get('rol_desde', ''),
                               a.get('rol_hacia', ''), a.get('navegable') or 'hacia', du)
+    if a.get('nombre'):
+        asoc['name'] = a['nombre']
     extra = {'asociacion': asoc['_id'], 'avisos': avisos}
     if a.get('diagrama'):
         dg = doc.diagram(a['diagrama'])

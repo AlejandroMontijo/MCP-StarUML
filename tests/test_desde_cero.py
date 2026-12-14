@@ -196,3 +196,45 @@ def test_diff_compara_un_modelo_con_su_reconstruccion(tmp_path):
     assert any('type -> UnidadBO -> -> EquipoBO' in c for c in r['cambios'])
     ok(tool('mdj_clase_crear', archivo=b, paquete='BO', nombre='Extra'))
     assert ok(tool('mdj_diff', archivo_a=a, archivo_b=b))['detalle_agregados'] == ['UMLClass Logical View / BO / Extra']
+
+
+def test_operacion_con_las_excepciones_que_lanza(tmp_path):
+    p = nuevo(tmp_path)
+    for n in ('PersistenciaException', 'NegocioException', 'TrabajoBO'):
+        ok(tool('mdj_clase_crear', archivo=p, paquete='Model', nombre=n))
+    ok(tool('mdj_operaciones', archivo=p, clase='TrabajoBO',
+            operaciones=['+registrar(detalle: String): boolean throws PersistenciaException, NegocioException',
+                         '+getInstance(): TrabajoBO throws NegocioException {static}', '+limpiar()']))
+    doc = M.Doc(p)
+    ops = {o['name']: o for o in doc.find('UMLClass:TrabajoBO')['operations']}
+    nombres = {k: [doc.ids[r['$ref']]['name'] for r in o.get('raisedExceptions', [])] for k, o in ops.items()}
+    assert nombres == {'registrar': ['PersistenciaException', 'NegocioException'], 'getInstance': ['NegocioException'],
+                       'limpiar': []}
+    assert ops['getInstance']['isStatic'] is True
+    assert [p_.get('type') for p_ in ops['registrar']['parameters']] == ['String', 'boolean']
+    # sin throws se quedan las que tenia; una excepcion que no existe es un error
+    ok(tool('mdj_operaciones', archivo=p, clase='TrabajoBO', operaciones=['+registrar(detalle: String): boolean'],
+            modo='agregar'))
+    assert len(next(o for o in M.Doc(p).find('UMLClass:TrabajoBO')['operations']
+                    if o['name'] == 'registrar')['raisedExceptions']) == 2
+    e = tool('mdj_operaciones', archivo=p, clase='TrabajoBO', operaciones=['+borrar() throws NoExiste'])
+    assert 'NoExiste' in e['error']
+
+
+def test_asociacion_de_un_actor_con_su_caso_de_uso_y_con_nombre(tmp_path):
+    p = nuevo(tmp_path)
+    ok(tool('mdj_elemento_crear', archivo=p, tipo='UMLActor', nombre='Tecnico', dentro_de='Model'))
+    ok(tool('mdj_elemento_crear', archivo=p, tipo='UMLUseCase', nombre='Registrar mantenimiento', dentro_de='Model'))
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='casos_de_uso', nombre='Casos', dentro_de='Model'))
+    for e, x in (('Tecnico', 60), ('Registrar mantenimiento', 300)):
+        ok(tool('mdj_vista_agregar', archivo=p, diagrama='Casos', elemento=e, x=x, y=100))
+    r = ok(tool('mdj_asociacion_crear', archivo=p, desde='Tecnico', hacia='Registrar mantenimiento', navegable='ninguno',
+                nombre='registra', diagrama='Casos'))
+    doc = M.Doc(p)
+    a = doc.ids[r['asociacion']]
+    assert a['name'] == 'registra' and doc.name_of(a['end2']['reference']['$ref']) == 'Registrar mantenimiento'
+    v = doc.ids[r['vista']]
+    nombre = doc.ids[v['nameLabel']['$ref']]
+    assert nombre['text'] == 'registra' and 'visible' not in nombre
+    v = ok(tool('mdj_validar', archivo=p))
+    assert (v['n_colgantes'], v['metamodelo']) == (0, [])

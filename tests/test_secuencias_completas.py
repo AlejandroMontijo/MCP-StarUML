@@ -209,3 +209,30 @@ def test_mdj_fragmento_con_operandos_reparte_los_mensajes(tmp_path):
     assert [ubic[m['_id']].get(r['fragmento']) for m in it['messages'][2:6]] == [ops[0], ops[0], ops[1], ops[1]]
     assert 'sin pasar de 6' in tool('mdj_fragmento', archivo=p, diagrama='Registrar', operador='alt', desde=3,
                                     hasta=6, operandos=[{'desde': 3}, {'desde': 7}])['error']
+
+
+def test_secuencia_en_un_subsistema_y_otra_en_la_colaboracion_que_ya_existe(tmp_path):
+    p = _modelo(tmp_path)
+    ok(tool('mdj_elemento_crear', archivo=p, tipo='UMLSubsystem', nombre='Mantenimiento', dentro_de='Diseño'))
+    # en un subsistema la interaccion va directo en el y los roles son atributos suyos (asi lo hace StarUML)
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='secuencia', nombre='Registrar trabajo', dentro_de='Mantenimiento'))
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar trabajo', lifelines=LL[1:], mensajes=MS[1:7]))
+    doc = M.Doc(p)
+    sub = doc.find('UMLSubsystem:Mantenimiento')
+    it = M.interaction_of(doc, doc.diagram('Registrar trabajo'))
+    assert doc.parent[it['_id']] == sub['_id']
+    assert [a['name'] for a in sub['attributes']] == ['i', 'g', 't']
+    assert not [o for o in doc.ids.values() if o and o['_type'] == 'UMLCollaboration' and doc.parent.get(o['_id']) == sub['_id']]
+    # en la colaboracion del primer diagrama: otra interaccion que comparte sus roles
+    doc = M.Doc(p)
+    colab = doc.ids[doc.parent[M.interaction_of(doc, doc.diagram('Registrar'))['_id']]]
+    assert colab['_type'] == 'UMLCollaboration'
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS))
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='secuencia', nombre='Registrar alterno', dentro_de=colab['_id']))
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar alterno', lifelines=LL[:2], mensajes=[MS[0], MS[-1]]))
+    doc = M.Doc(p)
+    colab = doc.ids[colab['_id']]
+    assert [o['name'] for o in colab['ownedElements'] if o['_type'] == 'UMLInteraction'] == ['Registrar', 'Registrar alterno']
+    assert [a['name'] for a in colab['attributes']] == ['f', 'i', 'g', 't']
+    v = ok(tool('mdj_validar', archivo=p))
+    assert (v['n_duplicados'], v['n_colgantes'], v['n_parent_mismatch'], v['metamodelo']) == (0, 0, 0, [])

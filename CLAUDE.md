@@ -22,7 +22,7 @@ Desde el 2026-10-11 el código vive en el paquete `staruml_mcp/` y la documentac
 MCP StarUML/
 ├── server.py              # Punto de entrada: python3 server.py (o python3 -m staruml_mcp)
 ├── staruml_mcp/
-│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 47 herramientas (@tool + esquema + anotaciones)
+│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 48 herramientas (@tool + esquema + anotaciones)
 │   ├── mdj.py             # Lectura, manipulación JSON, validación (reglas_oose) y guardado seguro del .mdj
 │   ├── uml.py             # Motor genérico: los 28 tipos de diagrama y sus símbolos desde plantillas y metamodelo
 │   ├── robustez.py        # Diagrama de análisis (robustez) con la disposición del curso (mdj_robustez_generar)
@@ -410,6 +410,27 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   de lo cargado se guarda también en `STARUML_MCP_VIVO_ESTADO` y el error, cuando no hay recuerdo, explica el caso.
 - No se quita la marca UNREGISTERED de los PNG de la 7 sin licencia: es la licencia de StarUML.
 - Lo cubren `tests/test_desde_cero.py`, y nuevas pruebas en `test_staruml8.py` y `test_vivo.py`.
+- Segunda vuelta de la reconstrucción del CU-02 (lo que el MCP no podía dejar igual al original):
+  - Nombres que se confundían: el modelo y su diagrama del mismo nombre en `dentro_de`, una clase y su constructor en
+    una ruta, `Tipo:Nombre` en diagramas. `set_operaciones` escribe `: void` como lo guarda StarUML.
+  - `mdj_diff` empareja por lugar en el árbol (campo, tipo y nombre, orden) dos archivos hechos por separado: los ids
+    nunca coinciden (`emparejar`).
+  - `generar_secuencia`: liga cada mensaje (no respuesta) a la operación de su destino o de sus superiores con ese
+    nombre y número de argumentos (`signature`, `arguments`, `showType: false` en la vista; `ligar_mensaje`). Las
+    lifelines de diseño van sin ícono, como las deja StarUML (sin `stereotypeDisplay`, nombre en 47, compartimento de
+    40, línea desde 81); las de análisis y los actores con ícono como antes.
+  - `fragmentos` en `mdj_secuencia_generar` (`_normalizar_fragmentos`): operandos con su primer mensaje, anidados (el
+    modelo queda plano en `interaction.fragments`, como StarUML), espacio para cabecera (50), separador (34) y cierre
+    (24); en cada operando se cierra lo abierto en el anterior y vuelve la pila de activaciones de la entrada, así la
+    activación de quien llama cruza las ramas y `mdj_secuencia_revisar` no marca replies. El ancho es el de los
+    mensajes que encierra más 14 por nivel de anidamiento. `uml.dibujar_fragmento` los dibuja; `mdj_fragmento` acepta
+    `operandos` (sin mover mensajes). `notas` reserva un hueco antes o después de un mensaje, arriba de las cabeceras.
+  - `mdj_diagrama_crear` de secuencia en un subsistema o clase pone la interacción directo en él (antes creaba una
+    colaboración), y en una colaboración agrega otra interacción que comparte sus roles.
+  - `mdj_operaciones` con `throws A, B` (`raisedExceptions`); `mdj_vista_opciones` (nueva: suppressAttributes,
+    suppressOperations, showOperationSignature, stereotypeDisplay y containerView solo en el dibujo);
+    `mdj_asociacion_crear` acepta casos de uso y nombre.
+  - Lo cubren `tests/test_secuencias_completas.py`, y nuevas pruebas en `test_desde_cero.py` y `test_robustez.py`.
 
 ## 4. Convenciones y Reglas Inquebrantables
 

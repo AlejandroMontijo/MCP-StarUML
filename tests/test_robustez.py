@@ -489,3 +489,39 @@ def test_depende_de_usa_la_asociacion_que_ya_esta_en_el_modelo(vacio):
               and v['model']['$ref'] == antes[0]['_id']]
     assert len(vistas) == 1 and r['oose']['problemas'] == []
     assert ids_integros(vacio)
+
+
+def test_vista_opciones_muestra_las_operaciones_de_una_entidad(vacio):
+    dg = _diagrama(vacio)
+    ok(tool('mdj_robustez_generar', archivo=vacio, diagrama=dg, paquete='Analisis', **_caso()))
+    ok(tool('mdj_operaciones', archivo=vacio, clase='Pedido', operaciones=['+guardarPedido()', '+consultarPedido()']))
+    doc = M.Doc(vacio)
+    v0 = _cajas(doc, doc.diagram('Analisis'))['Pedido']
+    alto0 = v0['height']
+    r = ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['Pedido'], diagrama='Analisis', mostrar_operaciones=True,
+                firma=False))
+    assert r['vistas'][0]['cambios']['suppressOperations'] is False
+    doc = M.Doc(vacio)
+    pedido = doc.find('UMLClass:Pedido')
+    v = _cajas(doc, doc.diagram('Analisis'))['Pedido']
+    assert M.muestra_compartimentos(v) == (True, True) and v['showOperationSignature'] is False
+    opc = next(s for s in v['subViews'] if s['_type'] == 'UMLOperationCompartmentView')
+    assert [s['text'] for s in opc['subViews']] == ['+guardarPedido()', '+consultarPedido()'] and 'visible' not in opc
+    assert v['height'] == max(alto0, M.alto_minimo_vista(v, pedido)) > alto0
+    # ocultarlas otra vez deja la caja como estaba
+    ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['Pedido'], mostrar_operaciones=False))
+    doc = M.Doc(vacio)
+    v = _cajas(doc, doc.diagram('Analisis'))['Pedido']
+    assert M.muestra_compartimentos(v)[1] is False and v['height'] == M.alto_minimo_vista(v, pedido)
+    # dentro: solo en el dibujo
+    ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['LineaPedido'], diagrama='Analisis', dentro='Pedido'))
+    doc = M.Doc(vacio)
+    cajas = _cajas(doc, doc.diagram('Analisis'))
+    assert cajas['LineaPedido']['containerView']['$ref'] == cajas['Pedido']['_id']
+    assert {'$ref': cajas['LineaPedido']['_id']} in cajas['Pedido']['containedViews']
+    assert doc.parent[doc.find('UMLClass:LineaPedido')['_id']] == doc.parent[pedido['_id']]
+    ok(tool('mdj_vista_opciones', archivo=vacio, elementos=['LineaPedido'], diagrama='Analisis', dentro=''))
+    cajas = _cajas(M.Doc(vacio), M.Doc(vacio).diagram('Analisis'))
+    assert 'containerView' not in cajas['LineaPedido'] and 'containedViews' not in cajas['Pedido']
+    assert ids_integros(vacio)
+    assert 'requiere diagrama' in tool('mdj_vista_opciones', archivo=vacio, elementos=['Pedido'], dentro='Cliente')['error']

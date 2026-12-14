@@ -1731,6 +1731,61 @@ def rehacer_operaciones_vista(doc, v, cls):
     opc['subViews'] = subs
 
 
+NOTACIONES = ('icon', 'label', 'decoration', 'none')
+
+
+def opciones_vista(doc, v, mostrar_atributos=None, mostrar_operaciones=None, firma=None, notacion=None, dentro=None):
+    """Cambia como se ve una clase (o interfaz, actor...) en un diagrama, como el menu Format de StarUML: mostrar u
+    ocultar atributos y operaciones (suppressAttributes / suppressOperations), la firma de las operaciones
+    (showOperationSignature) y la notacion (stereotypeDisplay: icon, label, decoration, none). dentro es la vista
+    que la contiene en el dibujo (containerView), sin mover el elemento en el modelo. Rehace los compartimentos y,
+    si la caja tenia el alto justo, la ajusta. Devuelve lo que cambio."""
+    cls = doc.ids.get((v.get('model') or {}).get('$ref')) or {}
+    if notacion is not None and notacion not in NOTACIONES:
+        raise MdjError(f'notacion: {", ".join(NOTACIONES)}')
+    icono = v.get('stereotypeDisplay') == 'icon'
+    justo = isinstance(v.get('height'), (int, float)) and abs(v['height'] - alto_minimo_vista(v, cls) +
+                                                             (0 if icono else ICONO)) < 1
+    cambios = {}
+    for clave, valor in (('suppressAttributes', None if mostrar_atributos is None else not mostrar_atributos),
+                         ('suppressOperations', None if mostrar_operaciones is None else not mostrar_operaciones),
+                         ('showOperationSignature', firma), ('stereotypeDisplay', notacion)):
+        if valor is not None and v.get(clave) != valor:
+            v[clave] = valor
+            cambios[clave] = valor
+    atributos, operaciones = muestra_compartimentos(v)
+    for s in v.get('subViews', []):
+        if s.get('_type') == 'UMLAttributeCompartmentView':
+            if atributos:
+                s.pop('visible', None)
+            else:
+                s['visible'] = False
+    if any(k in cambios for k in ('suppressAttributes', 'suppressOperations', 'showOperationSignature')) and cls:
+        if atributos:
+            rehacer_atributos_vista(doc, v, cls, conservar_alto=True)
+        rehacer_operaciones_vista(doc, v, cls)
+    if cls and isinstance(v.get('height'), (int, float)):
+        minimo = alto_minimo_vista(v, cls) - (0 if v.get('stereotypeDisplay') == 'icon' else ICONO)
+        nuevo = minimo if justo else max(v['height'], minimo)
+        if nuevo != v['height']:
+            cambios['height'] = v['height'] = nuevo
+    if dentro is not None:
+        viejo = doc.ids.get((v.get('containerView') or {}).get('$ref'))
+        if viejo:
+            viejo['containedViews'] = [r for r in viejo.get('containedViews') or [] if r.get('$ref') != v['_id']]
+            if not viejo['containedViews']:
+                viejo.pop('containedViews')
+        if dentro is False:
+            v.pop('containerView', None)
+        else:
+            v['containerView'] = ref(dentro['_id'])
+            cont = dentro.setdefault('containedViews', [])
+            if not any(r.get('$ref') == v['_id'] for r in cont):
+                cont.append(ref(v['_id']))
+        cambios['containerView'] = None if dentro is False else dentro['_id']
+    return cambios
+
+
 def _texto_atributo(doc, a):
     t = a.get('type')
     t = doc.name_of(t['$ref']) if isinstance(t, dict) and t.get('$ref') else (t if isinstance(t, str) else '')
@@ -1887,14 +1942,29 @@ def set_operaciones(doc, cls, textos, exacto=True):
     exacto: quedan solo esas (las demas se quitan); si no, solo se agregan las que falten. Una que ya existe (mismo
     nombre y tipos de parametros, o mismo nombre si es la unica) conserva su id. Rehace el compartimento en todas sus
     vistas. Devuelve (agregadas, quitadas)."""
-    infos = [leer_miembro(t, operacion=True) for t in textos]
+    infos, lanza = [], []
+    for t in textos:
+        m = re.search(r'\s+throws\s+([^{}]+?)\s*(?=\{|$)', t) if isinstance(t, str) else None
+        lanza.append([x.strip() for x in _partir_params(m.group(1)) if x.strip()] if m else None)
+        infos.append(leer_miembro(t[:m.start()] + t[m.end():] if m else t, operacion=True))
+    excepciones = []
+    for nombres in lanza:
+        refs = None
+        if nombres is not None:
+            refs = []
+            for n in nombres:
+                r = tipo_de_texto(doc, n)
+                if not isinstance(r, dict):
+                    raise MdjError(f'La excepcion "{n}" (throws) no es una clase del modelo: creala antes')
+                refs.append(r)
+        excepciones.append(refs)
     claves = [_firma_clave(i) for i in infos]
     rep = sorted({f'{n}({", ".join(t)})' for n, t in claves if claves.count((n, t)) > 1})
     if rep:
         raise MdjError(f'Operaciones repetidas: {rep}')
     viejas = list(cls.get('operations') or [])
     usadas, nuevas, agregadas = set(), [], []
-    for info, clave in zip(infos, claves):
+    for info, clave, exc in zip(infos, claves, excepciones):
         mismo = [o for o in viejas if id(o) not in usadas and _firma_de_operacion(doc, o) == clave]
         if not mismo:
             solo = [o for o in viejas if id(o) not in usadas and o.get('name') == info['nombre']]
@@ -1928,6 +1998,8 @@ def set_operaciones(doc, cls, textos, exacto=True):
             o['parameters'] = params
         else:
             o.pop('parameters', None)
+        if exc:  # 'throws A, B': las excepciones que lanza (si no se escribe, quedan las que tenia)
+            o['raisedExceptions'] = exc
         nuevas.append(o)
     quitadas = [o.get('name') for o in viejas if id(o) not in usadas] if exacto else []
     if not exacto:
@@ -2030,8 +2102,13 @@ def crear_paquete(doc, nombre, dentro_de=None):
 
 def crear_diagrama(doc, tipo, nombre, dentro_de=None, por_defecto=False):
     """Diagrama de clases, de casos de uso o de secuencia. El de secuencia se crea como lo hace StarUML:
-    colaboracion > interaccion > diagrama, con su marco."""
-    padre = doc.find(dentro_de, types=('UMLModel', 'UMLPackage', 'UMLSubsystem')) if dentro_de else modelo_raiz(doc)
+    en un paquete, colaboracion > interaccion > diagrama, con su marco; en una colaboracion que ya existe, una
+    interaccion mas en ella (sus roles se comparten); en un clasificador (subsistema, clase, componente), la
+    interaccion directamente en el y los roles de las lifelines como atributos suyos."""
+    tipos = ('UMLModel', 'UMLPackage', 'UMLSubsystem')
+    if tipo == 'secuencia':
+        tipos += ('UMLCollaboration', 'UMLClass', 'UMLComponent')
+    padre = doc.find(dentro_de, types=tipos) if dentro_de else modelo_raiz(doc)
     if tipo in ('clases', 'casos_de_uso'):
         dg = {'_type': 'UMLClassDiagram' if tipo == 'clases' else 'UMLUseCaseDiagram', '_id': doc.new_id(),
               '_parent': ref(padre['_id']), 'name': nombre}
@@ -2047,8 +2124,12 @@ def crear_diagrama(doc, tipo, nombre, dentro_de=None, por_defecto=False):
                  'nameLabel': ref(l1), 'frameTypeLabel': ref(l2)}
         dg = {'_type': 'UMLSequenceDiagram', '_id': did, '_parent': ref(iid), 'name': nombre, 'ownedViews': [marco]}
         inter = {'_type': 'UMLInteraction', '_id': iid, '_parent': ref(cid), 'name': nombre, 'ownedElements': [dg]}
-        padre.setdefault('ownedElements', []).append(
-            {'_type': 'UMLCollaboration', '_id': cid, '_parent': ref(padre['_id']), 'name': nombre, 'ownedElements': [inter]})
+        if padre['_type'] in ('UMLModel', 'UMLPackage'):
+            padre.setdefault('ownedElements', []).append(
+                {'_type': 'UMLCollaboration', '_id': cid, '_parent': ref(padre['_id']), 'name': nombre, 'ownedElements': [inter]})
+        else:
+            inter['_parent'] = ref(padre['_id'])
+            padre.setdefault('ownedElements', []).append(inter)
     else:
         raise MdjError('tipo debe ser "clases", "casos_de_uso" o "secuencia"')
     if por_defecto:
@@ -2326,6 +2407,9 @@ def vista_asociacion(doc, dg, asoc, tail_v, head_v, medios=()):
           'tailRoleNameLabel': ref(subs[3]['_id']), 'tailPropertyLabel': ref(subs[4]['_id']), 'tailMultiplicityLabel': ref(subs[5]['_id']),
           'headRoleNameLabel': ref(subs[6]['_id']), 'headPropertyLabel': ref(subs[7]['_id']), 'headMultiplicityLabel': ref(subs[8]['_id']),
           'tailQualifiersCompartment': ref(subs[9]['_id']), 'headQualifiersCompartment': ref(subs[10]['_id'])}
+    if asoc.get('name'):
+        subs[0].pop('visible', None)
+        subs[0].update({'text': asoc['name'], 'width': round(ancho13(asoc['name']), 2)})
     dg.setdefault('ownedViews', []).append(av)
     etiquetas_asoc(doc, av)
     return av
