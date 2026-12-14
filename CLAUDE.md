@@ -310,14 +310,22 @@ herramienta, para que quien la use obtenga el diagrama correcto a la primera:
   Preferencias > API Server) con `request_api_token` (diálogo Allow; 401 si StarUML se reinició, 404 en la 7),
   `execute_script` (QuickJS de la Script Console, 30 s), `get_all_diagrams_info` y `get_diagram_image_by_id`.
 - `staruml_mcp/vivo.py` la usa sin dependencias (urllib). `Doc.save()`: si StarUML está abierto con ese mismo archivo
-  y sin cambios sin guardar, escribe y lo recarga con `project:open` (o `app.project.loadFromJson` si no existe ese
-  comando) y revisa que StarUML tenga todos los ids del archivo (`doc.vivo`, `staruml_en_vivo` en la respuesta). Con
-  cambios sin guardar u otro archivo no escribe; sin API, como antes.
+  y sin cambios sin guardar, escribe y lo carga en StarUML con `app.project.loadFromJson` (mismo contenido) y revisa
+  que StarUML tenga todos los ids del archivo (`doc.vivo`, `staruml_en_vivo` en la respuesta). Con cambios sin guardar
+  u otro archivo no escribe; sin API, como antes.
+- Probado con StarUML 8.1.0 real (2026-12-13): los resultados de `execute_script` llegan como texto de consola (un
+  texto entre comillas: `JSON.stringify` llega con doble comilla y `vivo.script` lo decodifica); `get_all_diagrams_info`
+  da `[{id, type, name, description}]`. `project:open` **ignora la ruta**: abre el selector de archivos y la API no
+  contesta mientras está abierto, así que no se usa. `app.project` solo tiene getFilename, newProject, closeProject,
+  loadFromJson e importFromJson (sin loadFromFile). Tras `loadFromJson` el proyecto puede quedar sin archivo
+  (`getFilename()` null): `recargar` intenta `app.project.filename = ruta` y, si no queda, el proceso recuerda ruta e
+  id del Project (`vivo._cargado`) para reconocerlo en la siguiente escritura; la respuesta avisa que guardar desde
+  StarUML pide Save As. `get_diagram_image_by_id` da el PNG a resolución Retina (un diagrama grande, ~15 MB):
+  `render.reducir_png` lo baja a `max_lado` con Chrome.
 - `staruml_ver_visual` pide la imagen a StarUML cuando tiene ese archivo sin cambios (`fuente`). Herramientas nuevas:
   `staruml_vivo_info`, `staruml_vivo_imagen`, `staruml_vivo_script`.
-- Pruebas: `tests/test_vivo.py` con `tests/staruml_api_falsa.py`. `conftest.py` pone `STARUML_MCP_API=0` en las demás
-  para no hablarle al StarUML de quien corre la suite. Falta confirmar con StarUML 8.1 real la forma de los resultados
-  de `execute_script`, que `project:open` acepte la ruta sin diálogo y el formato de `get_all_diagrams_info`.
+- Pruebas: `tests/test_vivo.py` con `tests/staruml_api_falsa.py` (imita lo visto en la 8.1). `conftest.py` pone
+  `STARUML_MCP_API=0` en las demás para no hablarle al StarUML de quien corre la suite.
 
 ## 4. Convenciones y Reglas Inquebrantables
 

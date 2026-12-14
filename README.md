@@ -94,7 +94,7 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
 | `staruml_vivo_info` | lectura | Archivo abierto, si tiene cambios sin guardar, versión, el diagrama que está en pantalla y todos los diagramas con su id. |
-| `staruml_vivo_imagen` | cambia | PNG de un diagrama (por id o nombre; sin él, el que está en pantalla) tal como se ve en StarUML, con lo que no se ha guardado. Con `salida` guarda una copia `.png`. |
+| `staruml_vivo_imagen` | cambia | PNG de un diagrama (por id o nombre; sin él, el que está en pantalla) tal como se ve en StarUML, con lo que no se ha guardado, reducido a `max_lado` (1600 por omisión) con Chrome. Con `salida` guarda una copia `.png`. |
 | `staruml_vivo_script` | cambia | Ejecuta JavaScript en StarUML (Script Console) y devuelve el resultado y la consola. Lo que cambie con `app.engine` o `app.factory` se puede deshacer en StarUML y queda sin guardar hasta que el usuario guarde. |
 
 ### Código
@@ -140,8 +140,10 @@ pregunta si permite el acceso a "MCP StarUML": elige **Allow**. El permiso dura 
 ## Seguridad al escribir
 
 1. **StarUML abierto:** si StarUML tiene abierto ese mismo `.mdj`, sin cambios sin guardar y con su API encendida, la
-   herramienta escribe el archivo y StarUML lo vuelve a abrir solo; luego se revisa que StarUML tenga todos los
-   elementos del archivo (`staruml_en_vivo` en la respuesta: `recargado`, `metodo` y lo que no cuadró). Si tiene cambios
+   herramienta escribe el archivo y lo carga en StarUML; luego se revisa que StarUML tenga todos los elementos del
+   archivo (`staruml_en_vivo` en la respuesta: `recargado`, `metodo` y lo que no cuadró). StarUML 8.1 puede quedar sin
+   el archivo asociado: el MCP lo sigue reconociendo, pero para guardar desde StarUML hay que usar File > Save As y
+   elegir el mismo archivo (la respuesta lo avisa en `aviso`). Si tiene cambios
    sin guardar, otro archivo, la API apagada o no se puede comprobar, no escribe. Se puede pasar `forzar: true` cuando
    se sabe que StarUML no tiene ese archivo cargado.
 2. **Respaldo:** antes de cada guardado se copia el archivo a `respaldos/` y se compara byte por byte.
