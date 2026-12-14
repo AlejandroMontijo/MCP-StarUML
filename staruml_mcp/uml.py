@@ -512,8 +512,8 @@ def _contenedor(doc, dentro_de, dueno=None):
     preferidos = [o for o in cands if dueno and dueno != 'UMLPackage' and es_subtipo(o['_type'], dueno)] or \
         [o for o in cands if o['_type'] in CONTENEDORES]
     if len(preferidos) != 1:
-        opts = ', '.join(f"{c['_type']}:{c['_id']}" for c in cands[:6])
-        raise MdjError(f'"{dentro_de}" es ambiguo ({opts}). Usa el id o Tipo:Nombre.')
+        raise MdjError(f'"{dentro_de}" es ambiguo ({doc.opciones(cands)}). Usa el id, Tipo:Nombre o la ruta con sus '
+                       f'carpetas ({doc.ruta_corta(cands[0])}).')
     elegido = preferidos[0]
     otros = sorted({c['_type'] for c in cands if c is not elegido})
     return elegido, (f'"{dentro_de}" lo comparten varios elementos; se uso el {elegido["_type"]}. '

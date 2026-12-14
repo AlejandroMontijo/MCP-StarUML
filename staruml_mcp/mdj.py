@@ -261,24 +261,58 @@ class Doc:
         if isinstance(spec, str) and ':' in spec and (spec.split(':', 1)[0].startswith('UML')
                                                       or spec.split(':', 1)[0] in tipos_staruml()):
             tipo, spec = spec.split(':', 1)
-        cands = [o for o in self.ids.values() if o and o.get('name') == spec
-                 and (tipo is None or o['_type'] == tipo) and (types is None or o['_type'] in types)
-                 and not o['_type'].endswith('View')]
+        def acepta(o):
+            return (tipo is None or o['_type'] == tipo) and (types is None or o['_type'] in types) \
+                and not o['_type'].endswith('View')
+        cands = [o for o in self.ids.values() if o and o.get('name') == spec and acepta(o)]
+        if not cands:
+            cands = self._por_ruta(spec, acepta)
         if not cands:
             raise MdjError(f'No encontre "{spec}"' + (f' de tipo {tipo or types}' if (tipo or types) else ''))
         if len(cands) > 1:
-            opts = ', '.join(f"{c['_type']}:{c['_id']}" for c in cands[:6])
-            raise MdjError(f'"{spec}" es ambiguo ({opts}). Usa el id o Tipo:Nombre.')
+            raise MdjError(f'"{spec}" es ambiguo ({self.opciones(cands)}). Usa el id, Tipo:Nombre o la ruta con '
+                           f'sus carpetas ({self.ruta_corta(cands[0])}).')
         return cands[0]
+
+    def _por_ruta(self, spec, acepta):
+        """Los elementos que acepta cuya ruta termina en spec ('Diseño/CU-01' o 'Diseño / CU-01'): las carpetas de
+        analisis y de diseno de un caso de uso se llaman igual."""
+        partes = [x.strip() for x in spec.split('/')] if isinstance(spec, str) and '/' in spec else []
+        if len(partes) < 2 or not all(partes):
+            return []
+        out = []
+        for o in self.ids.values():
+            if not o or o.get('name') != partes[-1] or not acepta(o):
+                continue
+            i, k = self.parent.get(o['_id']), len(partes) - 2
+            while k >= 0 and i:
+                if (self.ids.get(i) or {}).get('name') == partes[k]:
+                    k -= 1
+                i = self.parent.get(i)
+            if k < 0:
+                out.append(o)
+        return out
+
+    def ruta_corta(self, o):
+        """'Diseño/CU-01': el elemento con su contenedor, como lo acepta find."""
+        dueno = self.ids.get(self.parent.get(o['_id'])) or {}
+        return f"{dueno.get('name')}/{o.get('name')}" if dueno.get('name') and dueno.get('_type') != 'Project' \
+            else o.get('name')
+
+    def opciones(self, cands):
+        return ', '.join(f"{c['_type']}:{c['_id']} en {ruta_de(self, self.parent.get(c['_id']))}" for c in cands[:6])
 
     def diagram(self, spec):
         if spec in self.ids and self.ids[spec] and 'Diagram' in self.ids[spec]['_type']:
             return self.ids[spec]
         cands = [o for o in self.ids.values() if o and 'Diagram' in o.get('_type', '') and o.get('name') == spec]
         if not cands:
+            cands = self._por_ruta(spec, lambda o: 'Diagram' in o.get('_type', ''))
+        if not cands:
             raise MdjError(f'No encontre el diagrama "{spec}"')
         if len(cands) > 1:
-            raise MdjError(f'Hay {len(cands)} diagramas "{spec}": ' + ', '.join(c['_id'] for c in cands) + '. Usa el id.')
+            raise MdjError(f'Hay {len(cands)} diagramas "{spec}": ' + self.opciones(cands) +
+                           f'. Usa el id o la ruta con sus carpetas ({self.ruta_corta(cands[0])}).')
         return cands[0]
 
     def diagrams(self):
