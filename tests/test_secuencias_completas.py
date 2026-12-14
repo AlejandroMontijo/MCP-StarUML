@@ -1,0 +1,211 @@
+# mdj_secuencia_generar con todo lo que tiene una secuencia real: mensajes ligados a la operacion de su destino,
+# lifelines de diseno sin icono, fragmentos alt/else con mensajes en cada rama (y anidados) y notas junto a un mensaje.
+import os
+
+from apoyo import M, ok, tool
+from staruml_mcp import coherencia as CO
+
+
+def _modelo(tmp_path):
+    p = str(tmp_path / 'sec.mdj')
+    ok(tool('mdj_proyecto_crear', archivo=p))
+    ok(tool('mdj_paquete_crear', archivo=p, nombre='Diseño'))
+    ok(tool('mdj_clase_crear', archivo=p, paquete='Diseño', nombre='FrmRegistro', estereotipo='boundary'))
+    for n in ('GestorMantenimiento', 'TrabajoBO'):
+        ok(tool('mdj_clase_crear', archivo=p, paquete='Diseño', nombre=n))
+    ok(tool('mdj_elemento_crear', archivo=p, tipo='UMLInterface', nombre='ISubsistema', dentro_de='Diseño'))
+    ok(tool('mdj_operaciones', archivo=p, clase='ISubsistema', operaciones=['+registrar(lista: String[*]): boolean']))
+    ok(tool('mdj_operaciones', archivo=p, clase='GestorMantenimiento',
+            operaciones=['+registrar(pendientes: String[*]): boolean', '+revisar()']))
+    ok(tool('mdj_operaciones', archivo=p, clase='TrabajoBO',
+            operaciones=['+registrarTrabajo(detalle: String)', '+descartar(detalle: String, motivo: String)']))
+    for a, b in (('FrmRegistro', 'ISubsistema'), ('ISubsistema', 'GestorMantenimiento'),
+                 ('GestorMantenimiento', 'TrabajoBO')):
+        ok(tool('mdj_asociacion_crear', archivo=p, desde=a, hacia=b))
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='secuencia', nombre='Registrar', dentro_de='Diseño'))
+    return p
+
+
+LL = [{'clave': 'f', 'tipo': 'FrmRegistro'}, {'clave': 'i', 'tipo': 'ISubsistema'},
+      {'clave': 'g', 'tipo': 'GestorMantenimiento'}, {'clave': 't', 'tipo': 'TrabajoBO'}]
+MS = [{'de': 'f', 'a': 'i', 'nombre': 'registrar(pendientes)'},
+      {'de': 'i', 'a': 'g', 'nombre': 'registrar(pendientes)'},
+      {'de': 'g', 'a': 't', 'nombre': 'registrarTrabajo(detalle)'},       # 3: rama [completo]
+      {'de': 't', 'a': 'g', 'nombre': 'ok', 'reply': True},
+      {'de': 'g', 'a': 't', 'nombre': 'descartar(detalle, motivo)'},      # 5: rama else
+      {'de': 't', 'a': 'g', 'nombre': 'ok', 'reply': True},
+      {'de': 'g', 'a': 'i', 'nombre': 'true', 'reply': True},
+      {'de': 'i', 'a': 'f', 'nombre': 'true', 'reply': True}]
+ALT = {'operador': 'alt', 'desde': 3, 'hasta': 6,
+       'operandos': [{'guarda': 'detalle completo', 'desde': 3}, {'guarda': 'else', 'desde': 5}]}
+
+
+def _generar(p, **kw):
+    return ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS, **kw))
+
+
+def _vistas(doc, tipo):
+    return [v for v in doc.diagram('Registrar')['ownedViews'] if v['_type'] == tipo]
+
+
+def _y_de(doc):
+    """y de cada mensaje, en el orden de la interaccion."""
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    ys = {v['model']['$ref']: float(v['points'].split(';')[0].split(':')[1]) for v in _vistas(doc, 'UMLSeqMessageView')}
+    return [ys[m['_id']] for m in it['messages']]
+
+
+def test_mensajes_ligados_a_la_operacion_de_su_destino(tmp_path):
+    p = _modelo(tmp_path)
+    r = _generar(p)
+    assert r['mensajes_ligados'] == 4
+    doc = M.Doc(p)
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    firmas = [(doc.ids[m['signature']['$ref']]['name'], doc.ids[doc.parent[m['signature']['$ref']]]['name'],
+               m['arguments']) if m.get('signature') else None for m in it['messages']]
+    assert firmas[:3] == [('registrar', 'ISubsistema', 'pendientes'), ('registrar', 'GestorMantenimiento', 'pendientes'),
+                          ('registrarTrabajo', 'TrabajoBO', 'detalle')]
+    assert firmas[4] == ('descartar', 'TrabajoBO', 'detalle, motivo')
+    assert firmas[3] is None and firmas[6] is None  # las respuestas no se ligan
+    ligadas = {m['_id'] for m in it['messages'] if m.get('signature')}
+    assert all(v.get('showType') is False for v in _vistas(doc, 'UMLSeqMessageView') if v['model']['$ref'] in ligadas)
+    # con otro numero de argumentos no se liga a nada
+    ms = [dict(MS[0], nombre='registrar(pendientes, extra)')] + MS[1:]
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=ms))
+    doc = M.Doc(p)
+    assert 'signature' not in M.interaction_of(doc, doc.diagram('Registrar'))['messages'][0]
+
+
+def test_operacion_heredada_de_la_interfaz_que_realiza(tmp_path):
+    p = _modelo(tmp_path)
+    ok(tool('mdj_clase_crear', archivo=p, paquete='Diseño', nombre='Fachada'))
+    ok(tool('mdj_relacion_crear', archivo=p, tipo='UMLInterfaceRealization', origen='Fachada', destino='ISubsistema'))
+    ll = [dict(LL[0]), {'clave': 'i', 'tipo': 'Fachada'}]
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=ll, mensajes=[MS[0], MS[-1]]))
+    doc = M.Doc(p)
+    m = M.interaction_of(doc, doc.diagram('Registrar'))['messages'][0]
+    assert doc.ids[doc.parent[m['signature']['$ref']]]['name'] == 'ISubsistema'
+
+
+def test_lifelines_de_diseno_sin_icono_y_de_analisis_con_icono(tmp_path):
+    p = _modelo(tmp_path)
+    _generar(p)
+    doc = M.Doc(p)
+    for v in _vistas(doc, 'UMLSeqLifelineView'):
+        tipo = doc.ids[doc.ids[doc.ids[v['model']['$ref']]['represent']['$ref']]['type']['$ref']]
+        comp, linea = doc.ids[v['nameCompartment']['$ref']], doc.ids[v['linePart']['$ref']]
+        assert linea['top'] + linea['height'] == v['top'] + v['height']
+        if tipo['name'] == 'FrmRegistro':
+            assert v['stereotypeDisplay'] == 'icon' and (comp['top'], comp['height'], linea['top']) == (80, 25, 106)
+        else:
+            assert 'stereotypeDisplay' not in v and (comp['top'], comp['height'], linea['top']) == (40, 40, 81)
+            assert doc.ids[comp['nameLabel']['$ref']]['top'] == 47
+
+
+def test_alt_con_mensajes_en_la_rama_else(tmp_path):
+    p = _modelo(tmp_path)
+    r = _generar(p, fragmentos=[ALT])
+    doc = M.Doc(p)
+    fr = doc.ids[r['fragmentos'][0]]
+    assert fr['interactionOperator'] == 'alt' and [o['guard'] for o in fr['operands']] == ['detalle completo', 'else']
+    fv = _vistas(doc, 'UMLCombinedFragmentView')[0]
+    ops = doc.ids[fv['operandCompartment']['$ref']]['subViews']
+    ys = _y_de(doc)
+    # cada rama encierra sus mensajes, con lugar arriba para la cabecera y la guarda
+    assert ops[0]['top'] < ys[2] - 16 and ys[3] < ops[0]['top'] + ops[0]['height'] <= ops[1]['top']
+    assert ops[1]['top'] < ys[4] - 16 and ys[5] < ops[1]['top'] + ops[1]['height']
+    assert fv['top'] + 20 <= ops[0]['top'] and ys[1] < fv['top'] and fv['top'] + fv['height'] < ys[6]
+    # las respuestas regresan a quien llamo en cada rama: sin problemas de replies
+    rev = ok(tool('mdj_secuencia_revisar', archivo=p, metodos='todos'))
+    assert [h for s in rev['secuencias'] for h in s['problemas'] if h['revision'] == 'replies'] == []
+    assert [h for s in rev['secuencias'] for h in s['avisos'] if 'activaci' in h['explicacion']] == []
+    _, ubic = CO._fragmentos(doc.diagram('Registrar'), M.interaction_of(doc, doc.diagram('Registrar')))
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    en = [ubic[m['_id']].get(fr['_id']) for m in it['messages']]
+    assert en == [None, None, fr['operands'][0]['_id'], fr['operands'][0]['_id'],
+                  fr['operands'][1]['_id'], fr['operands'][1]['_id'], None, None]
+    # la activacion del gestor (mensaje 2) sigue en la rama else hasta su respuesta
+    act = {v['model']['$ref']: doc.ids[v['activation']['$ref']] for v in _vistas(doc, 'UMLSeqMessageView')}
+    a2 = act[it['messages'][1]['_id']]
+    assert a2['top'] + a2['height'] >= ys[6] - 1
+    # volver a generar no repite el fragmento
+    _generar(p, fragmentos=[ALT])
+    doc = M.Doc(p)
+    assert len(_vistas(doc, 'UMLCombinedFragmentView')) == 1
+    assert len([f for f in M.interaction_of(doc, doc.diagram('Registrar'))['fragments']
+                if f['_type'] == 'UMLCombinedFragment']) == 1
+
+
+def test_fragmentos_anidados(tmp_path):
+    p = _modelo(tmp_path)
+    loop = {'operador': 'loop', 'desde': 3, 'hasta': 4, 'guarda': 'por cada detalle'}
+    opt = {'operador': 'opt', 'desde': 2, 'hasta': 7, 'guarda': 'hay pendientes'}
+    r = _generar(p, fragmentos=[opt, ALT, loop])
+    doc = M.Doc(p)
+    caja = {doc.ids[v['model']['$ref']]['interactionOperator']: v for v in _vistas(doc, 'UMLCombinedFragmentView')}
+    assert len(r['fragmentos']) == 3
+
+    def dentro(a, b):
+        return (b['left'] < a['left'] and a['left'] + a['width'] < b['left'] + b['width'] and
+                b['top'] < a['top'] and a['top'] + a['height'] < b['top'] + b['height'])
+    assert dentro(caja['loop'], caja['alt']) and dentro(caja['alt'], caja['opt'])
+    # el loop queda en la primera rama del alt
+    ops = doc.ids[caja['alt']['operandCompartment']['$ref']]['subViews']
+    assert caja['loop']['top'] + caja['loop']['height'] <= ops[0]['top'] + ops[0]['height']
+    # el orden en que se dibujan: de afuera hacia adentro (lo de adentro queda encima)
+    orden = [doc.ids[v['model']['$ref']]['interactionOperator'] for v in _vistas(doc, 'UMLCombinedFragmentView')]
+    assert orden == ['opt', 'alt', 'loop']
+    assert M.reglas_oose(doc, 'control_entidad')['problemas'] == []
+
+
+def test_fragmentos_que_se_cruzan_o_cambian_de_rama(tmp_path):
+    p = _modelo(tmp_path)
+    e = tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS,
+             fragmentos=[ALT, {'operador': 'loop', 'desde': 2, 'hasta': 4}])
+    assert 'se cruzan' in e['error']
+    e = tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS,
+             fragmentos=[ALT, {'operador': 'loop', 'desde': 4, 'hasta': 5}])
+    assert 'pasa de un operando' in e['error']
+    e = tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=MS,
+             fragmentos=[dict(ALT, operandos=[{'guarda': 'a', 'desde': 3}, {'guarda': 'b', 'desde': 9}])])
+    assert 'sin pasar de hasta' in e['error']
+    assert not os.path.exists(p + '.tmp')
+
+
+def test_notas_junto_a_un_mensaje(tmp_path):
+    p = _modelo(tmp_path)
+    notas = [{'texto': 'Viene del paso 4 del flujo basico', 'antes': 1},
+             {'texto': 'Se repite por cada detalle', 'antes': 3},
+             {'texto': 'Fin del flujo', 'despues': 8}]
+    r = _generar(p, fragmentos=[ALT], notas=notas)
+    assert r['notas'] == 3
+    doc = M.Doc(p)
+    ys = _y_de(doc)
+    nv = {v['text']: v for v in _vistas(doc, 'UMLNoteView')}
+    assert len(nv) == 3
+    n1, n3, nf = nv[notas[0]['texto']], nv[notas[1]['texto']], nv['Fin del flujo']
+    assert n1['top'] + n1['height'] < ys[0] - 16
+    # la del mensaje 3 queda arriba de la cabecera del alt y abajo del mensaje 2
+    fv = _vistas(doc, 'UMLCombinedFragmentView')[0]
+    assert ys[1] < n3['top'] and n3['top'] + n3['height'] < fv['top']
+    assert nf['top'] > ys[7]
+    marco = _vistas(doc, 'UMLFrameView')
+    if marco:
+        assert nf['top'] + nf['height'] < marco[0]['top'] + marco[0]['height']
+    # volver a generar con las mismas notas no las repite
+    _generar(p, fragmentos=[ALT], notas=notas)
+    assert len(_vistas(M.Doc(p), 'UMLNoteView')) == 3
+
+
+def test_mdj_fragmento_con_operandos_reparte_los_mensajes(tmp_path):
+    p = _modelo(tmp_path)
+    _generar(p)
+    r = ok(tool('mdj_fragmento', archivo=p, diagrama='Registrar', operador='alt', desde=3, hasta=6,
+                operandos=ALT['operandos']))
+    doc = M.Doc(p)
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    _, ubic = CO._fragmentos(doc.diagram('Registrar'), it)
+    ops = r['operandos']
+    assert [ubic[m['_id']].get(r['fragmento']) for m in it['messages'][2:6]] == [ops[0], ops[0], ops[1], ops[1]]
+    assert 'sin pasar de 6' in tool('mdj_fragmento', archivo=p, diagrama='Registrar', operador='alt', desde=3,
+                                    hasta=6, operandos=[{'desde': 3}, {'desde': 7}])['error']

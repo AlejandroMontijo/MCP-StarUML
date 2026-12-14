@@ -2495,11 +2495,137 @@ def _opciones_secuencia(opciones):
     return op
 
 
-def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
+def operaciones_heredadas(doc, cls):
+    """Operaciones de una clase o interfaz y de sus superiores (herencia e interfaces que realiza), de la mas
+    cercana a la mas lejana."""
+    sup = {}
+    for o in doc.ids.values():
+        if o and o.get('_type') in ('UMLGeneralization', 'UMLInterfaceRealization'):
+            s, t = o.get('source'), o.get('target')
+            if isinstance(s, dict) and isinstance(t, dict):
+                sup.setdefault(s.get('$ref'), []).append(t.get('$ref'))
+    vistos, cola, out = set(), [cls['_id']], []
+    while cola:
+        i = cola.pop(0)
+        if i in vistos:
+            continue
+        vistos.add(i)
+        out += [x for x in (doc.ids.get(i) or {}).get('operations') or [] if isinstance(x, dict) and x.get('_id')]
+        cola += sup.get(i, [])
+    return out
+
+
+def partir_llamada(texto):
+    """'registrar(dto, id)' -> ('registrar', 'dto, id', 2); sin parentesis -> (texto, None, None)."""
+    texto = (texto or '').strip()
+    i = texto.find('(')
+    if i < 0 or not texto.endswith(')'):
+        return texto, None, None
+    args = texto[i + 1:-1].strip()
+    return texto[:i].strip(), args, (len(_partir_params(args)) if args else 0)
+
+
+def ligar_mensaje(doc, m, tipo):
+    """Liga un mensaje a la operacion de tipo (o de sus superiores) que tiene su nombre y su numero de argumentos:
+    signature y arguments, como lo hace StarUML al elegir la operacion. Devuelve la operacion o None."""
+    nombre, args, n = partir_llamada(m.get('name'))
+    if args is None or not nombre or tipo is None:
+        return None
+    cands = [o for o in operaciones_heredadas(doc, tipo) if o.get('name') == nombre]
+    exactas = [o for o in cands if sum(1 for p in o.get('parameters') or []
+                                        if isinstance(p, dict) and p.get('direction') != 'return') == n]
+    cands = exactas
+    if not cands:
+        return None
+    m['signature'] = ref(cands[0]['_id'])
+    m['arguments'] = args
+    return cands[0]
+
+
+CABECERA_FRAGMENTO = 50  # alto que deja un fragmento arriba de su primer mensaje: pestana del operador y guarda
+SEPARADOR_OPERANDO = 34  # espacio extra antes del primer mensaje de otro operando (else): linea punteada y guarda
+FIN_FRAGMENTO = 24  # espacio extra despues del ultimo mensaje de un fragmento
+
+
+def _normalizar_fragmentos(fragmentos, n):
+    """[{operador, desde, hasta, nombre, operandos: [{guarda, desde}]}] (numeros de mensaje desde 1) -> lista
+    ordenada de afuera hacia adentro con 'operandos' como [(guarda, desde)] y 'dentro' (cuantos la contienen)."""
+    from .uml import OPERADORES  # uml importa este modulo
+    out = []
+    for f in fragmentos or []:
+        if not isinstance(f, dict):
+            raise MdjError(f'Cada fragmento es un objeto: {f}')
+        oper = f.get('operador')
+        if oper not in OPERADORES:
+            raise MdjError(f'Operador "{oper}" no valido: {", ".join(OPERADORES)}')
+        d, h = f.get('desde'), f.get('hasta')
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and float(x).is_integer() for x in (d, h)) \
+                or not 1 <= d <= h <= n:
+            raise MdjError(f'Fragmento {oper}: desde y hasta son numeros de mensaje de 1 a {n}, con desde <= hasta')
+        d, h = int(d), int(h)
+        ops = f.get('operandos') or [{'guarda': f.get('guarda') or '', 'desde': d}]
+        norm = []
+        for k, o in enumerate(ops):
+            g = (o.get('guarda') or '') if isinstance(o, dict) else ''
+            od = o.get('desde', d if k == 0 else None) if isinstance(o, dict) else None
+            if not isinstance(od, (int, float)) or isinstance(od, bool) or not float(od).is_integer():
+                raise MdjError(f'Fragmento {oper}: cada operando despues del primero dice desde que mensaje empieza')
+            norm.append((g, int(od)))
+        if norm[0][1] != d or any(not norm[k - 1][1] < norm[k][1] <= h for k in range(1, len(norm))):
+            raise MdjError(f'Fragmento {oper} ({d}-{h}): el primer operando empieza en {d} y cada otro operando '
+                           'empieza despues del anterior, sin pasar de hasta')
+        out.append({'operador': oper, 'desde': d, 'hasta': h, 'nombre': f.get('nombre') or '', 'operandos': norm})
+    for a in out:
+        for b in out:
+            if a is b:
+                continue
+            if a['desde'] < b['desde'] <= a['hasta'] < b['hasta']:
+                raise MdjError(f'Los fragmentos {a["operador"]} ({a["desde"]}-{a["hasta"]}) y {b["operador"]} '
+                               f'({b["desde"]}-{b["hasta"]}) se cruzan: uno va dentro del otro o aparte')
+            if a['desde'] <= b['desde'] and b['hasta'] <= a['hasta'] and (a['desde'], a['hasta']) != (b['desde'], b['hasta']):
+                fines = [o[1] for o in a['operandos'][1:]] + [a['hasta'] + 1]
+                inicio = [o[1] for o in a['operandos']]
+                k = max(i for i, x in enumerate(inicio) if x <= b['desde'])
+                if b['hasta'] >= fines[k]:
+                    raise MdjError(f'El fragmento {b["operador"]} ({b["desde"]}-{b["hasta"]}) pasa de un operando a '
+                                   f'otro de {a["operador"]} ({a["desde"]}-{a["hasta"]})')
+
+    def contiene(a, b):
+        return a is not b and a['desde'] <= b['desde'] and b['hasta'] <= a['hasta'] and (
+            (a['desde'], a['hasta']) != (b['desde'], b['hasta']) or out.index(a) < out.index(b))
+    for f in out:
+        f['dentro'] = sum(1 for g in out if contiene(g, f))
+        f['contiene'] = [g for g in out if contiene(f, g)]
+    out.sort(key=lambda f: f['dentro'])
+    for f in out:
+        f['niveles'] = max([g['dentro'] - f['dentro'] for g in f['contiene']] + [0])
+    return out
+
+
+def _normalizar_notas(notas, n):
+    out = []
+    for x in notas or []:
+        if not isinstance(x, dict) or not isinstance(x.get('texto'), str) or not x['texto'].strip():
+            raise MdjError(f'Cada nota lleva texto y antes o despues (numero de mensaje): {x}')
+        lado = 'antes' if x.get('antes') is not None else 'despues'
+        k = x.get(lado)
+        if not isinstance(k, (int, float)) or isinstance(k, bool) or not float(k).is_integer() or not 1 <= k <= n:
+            raise MdjError(f'Nota "{x["texto"][:30]}": antes o despues es un numero de mensaje de 1 a {n}')
+        out.append({'texto': x['texto'], 'antes': int(k) - 1 if lado == 'antes' else int(k),
+                    'ancho': x.get('ancho')})
+    return out
+
+
+def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmentos=None, notas=None):
     """Rehace por completo un diagrama de secuencia.
     lifelines: [{'clave': 'usr', 'tipo': 'Usuario'}, ...] en orden de izquierda a derecha.
     mensajes: [{'de': clave, 'a': clave, 'nombre': 'buscarCuenta(id)', 'reply': False, 'flujo': 'F1'}, ...]
     Un mensaje con 'de' == 'a' es un auto-mensaje: se dibuja como lazo a la derecha con su activacion anidada.
+    fragmentos: [{'operador': 'alt', 'desde': 3, 'hasta': 9, 'operandos': [{'guarda': 'ok', 'desde': 3},
+    {'guarda': 'else', 'desde': 7}]}] (numeros de mensaje desde 1): deja el espacio de cada uno y la activacion de
+    quien llama sigue en cada operando; la geometria va en la respuesta ('_fragmentos') para dibujarlos.
+    notas: [{'texto': ..., 'antes': n} o {'despues': n}]: cada nota va en un hueco junto a ese mensaje.
+    Cada mensaje que no es respuesta se liga a la operacion de su destino con ese nombre y numero de argumentos.
     """
     op = _opciones_secuencia(opciones)
     rnd = random.Random(op['semilla'])
@@ -2525,6 +2651,8 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
         for k in ('de', 'a'):
             if m[k] not in claves:
                 raise MdjError(f'El mensaje "{m.get("nombre")}" usa la lifeline "{m[k]}", que no esta en la lista')
+    frags = _normalizar_fragmentos(fragmentos, len(mensajes))
+    notas = _normalizar_notas(notas, len(mensajes))
 
     # roles y lifelines: se reusan los que ya existen para ese tipo (primero el rol que se llama como la clave),
     # pero cada clave recibe los suyos: dos lifelines del mismo tipo nunca comparten rol ni objeto
@@ -2615,11 +2743,28 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                 g = max(g, AUTO_ALTO + 36 + rnd.randint(0, 6))
         salto.append(g)
     extra = [0] * len(mensajes)
+    # huecos fijos: cabecera de cada fragmento, separador de cada operando, cierre de cada fragmento y notas
+    n_msg = len(mensajes)
+    cab = [0] * n_msg; sep = [0] * n_msg; cierre = [0] * (n_msg + 1)
+    for f in frags:
+        cab[f['desde'] - 1] += CABECERA_FRAGMENTO
+        for _, d in f['operandos'][1:]:
+            sep[d - 1] += SEPARADOR_OPERANDO
+        cierre[f['hasta']] += FIN_FRAGMENTO
+    alto_nota = []
+    for x in notas:
+        ancho = x['ancho'] or max(120, min(320, round(ancho13(x['texto']) * 11 / 13) + 30))
+        x['ancho'] = ancho
+        alto_nota.append(lineas_nota(x['texto'], ancho - 10) * 11 + 15)
+    hueco_nota = [0] * (n_msg + 1)
+    for x, h in zip(notas, alto_nota):
+        hueco_nota[x['antes']] += h + 12
+    fijo = [cab[k] + sep[k] + cierre[k] + hueco_nota[k] for k in range(n_msg)]
 
     def armar():
         y = op['y_inicio']; plan = []
         for k, m in enumerate(mensajes):
-            y += salto[k] + extra[k]
+            y += salto[k] + extra[k] + fijo[k]
             plan.append((m['de'], m['a'], m['nombre'], bool(m.get('reply')), y))
         return plan
 
@@ -2635,9 +2780,19 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                 alto[e['k']] = max(16, y_fin - 6 - inicio) if y_fin is not None else 20
             else:
                 alto[e['k']] = max(y_fin - e['y0'], 20) if y_fin is not None else max(28, e['ultimo'] - e['y0'] + 10)
+        foto = {}
         for k, (o, t, nom, rep, y) in enumerate(plan):
             while pila and pila[-1].get('auto'):
                 cerrar(pila.pop(), y)
+            for i, f in enumerate(frags):
+                if f['desde'] == k + 1:
+                    foto[i] = list(pila)
+                elif any(d == k + 1 for _, d in f['operandos'][1:]) and i in foto:
+                    # otro operando: lo que se abrio en el anterior se cierra y se vuelve a como estaba al entrar
+                    for e in reversed(pila):
+                        if all(e is not x for x in foto[i]):
+                            cerrar(e)
+                    pila[:] = foto[i]
             if rep:
                 while pila and pila[-1]['ll'] != o:
                     cerrar(pila.pop())
@@ -2704,8 +2859,49 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     else:
         empujados.append('AVISO: quedaron etiquetas sobre activaciones')
     empujados += [f'mensaje {k + 1} bajado {e}px' for k, e in enumerate(extra) if e]
-    fin = plan[-1][4] + 60
+    fin = plan[-1][4] + 60 + cierre[n_msg] + hueco_nota[n_msg]
     H = fin - 40
+
+    # fragmentos: franja de cada operando y ancho de los mensajes que encierra (los de adentro mas angostos)
+    ys = [p[4] for p in plan]
+
+    def empiezan(k, dentro_de=None):
+        return sum(1 for g in frags if g['desde'] == k + 1 and (dentro_de is None or g in dentro_de))
+
+    def tope(k, dentro_de=None):
+        """y de la cabecera mas alta que empieza en el mensaje k (sin contar las de afuera de dentro_de)."""
+        return ys[k] - 30 - CABECERA_FRAGMENTO * empiezan(k, dentro_de)
+
+    def extension(k):
+        o, t, nom, rep, y = plan[k]
+        e0, e1, _, _ = caja_etiqueta(k, o, t, nom, y)
+        xs = [centro_ll[o] - 7, centro_ll[t] + 7, centro_ll[t] - 7, centro_ll[o] + 7, e0, e1]
+        if o == t:
+            xs.append(geometria_auto(k, centro_ll[o], y)[0] + AUTO_ANCHO)
+        return min(xs), max(xs)
+    geo = {}
+    for i in sorted(range(len(frags)), key=lambda i: -frags[i]['dentro']):
+        f = frags[i]
+        ext = [extension(k) for k in range(f['desde'] - 1, f['hasta'])]
+        margen = 14 + 14 * f['niveles']
+        izq, der = min(a for a, _ in ext) - margen, max(b for _, b in ext) + margen
+        for g in f['contiene']:
+            gi = geo[next(j for j, x in enumerate(frags) if x is g)]
+            izq, der = min(izq, gi['izq'] - 12), max(der, gi['der'] + 12)
+        der = max([der] + [izq + ancho13(f'[{gu}]') + 60 for gu, _ in f['operandos']])
+        interiores = [g for g in f['contiene'] if g['desde'] == f['desde']]
+        arriba = tope(f['desde'] - 1, interiores) - 20
+        abajo = ys[f['hasta'] - 1] + 18 + 12 * sum(1 for g in f['contiene'] if g['hasta'] == f['hasta'])
+        cortes = [arriba + 20] + [tope(d - 1, f['contiene']) for _, d in f['operandos'][1:]] + [abajo]
+        geo[i] = {'operador': f['operador'], 'nombre': f['nombre'], 'izq': round(izq), 'der': round(der),
+                  'arriba': round(arriba), 'abajo': round(abajo),
+                  'operandos': [(gu, round(cortes[j]), round(cortes[j + 1])) for j, (gu, _) in enumerate(f['operandos'])]}
+    if geo and min(g['izq'] for g in geo.values()) < 12:
+        corr = 12 - min(g['izq'] for g in geo.values())
+        for c in centro_ll:
+            centro_ll[c] += corr
+        for g in geo.values():
+            g['izq'] += corr; g['der'] += corr
 
     # vistas: se regeneran las de lifelines y mensajes; el marco, las notas y lo demas se conservan
     regeneradas = ('UMLSeqLifelineView', 'UMLSeqMessageView')
@@ -2718,8 +2914,12 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
         t = tipo_de[c]; cx, w = centro_ll[c], ancho_ll[c]; left = cx - w // 2
         vid, ncid, l0, l1, l2, l3, lp = [doc.new_id() for _ in range(7)]
         k = doc.kind(t)
+        # las de analisis (actor, boundary, control, entity) con icono; las de diseno con el nombre en una caja,
+        # como las deja StarUML (sin stereotypeDisplay)
+        icono = k in ('entity', 'boundary', 'control', 'actor')
+        y_nom, y_comp, alto_comp, y_linea = (87, 80, 25, 106) if icono else (47, 40, 40, 81)
         lab0 = {'_type': 'LabelView', '_id': l0, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                'left': left, 'top': 87, 'width': w - 9, 'height': 13}
+                'left': left, 'top': y_nom, 'width': w - 9, 'height': 13}
         if k in ('entity', 'boundary', 'control'):
             lab0['text'] = f'«{k}»'
         ll_id = lifeline[c]
@@ -2728,26 +2928,33 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                  {'_type': 'UMLNameCompartmentView', '_id': ncid, '_parent': ref(vid), 'model': ref(ll_id),
                   'subViews': [lab0,
                                {'_type': 'LabelView', '_id': l1, '_parent': ref(ncid), 'font': 'Arial;13;1', 'parentStyle': True,
-                                'left': left + 5, 'top': 87, 'width': w - 9, 'height': 13, 'text': ': ' + (t.get('name') or '')},
+                                'left': left + 5, 'top': y_nom, 'width': w - 9, 'height': 13, 'text': ': ' + (t.get('name') or '')},
                                {'_type': 'LabelView', '_id': l2, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                                'left': left, 'top': 87, 'width': 103.30810546875, 'height': 13, 'text': f'(from {inter.get("name", "")})'},
+                                'left': left, 'top': y_nom, 'width': 103.30810546875, 'height': 13, 'text': f'(from {inter.get("name", "")})'},
                                {'_type': 'LabelView', '_id': l3, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                                'left': left, 'top': 87, 'height': 13, 'horizontalAlignment': 1}],
-                  'font': 'Arial;13;0', 'parentStyle': True, 'left': left, 'top': 80, 'width': w + 1, 'height': 25,
+                                'left': left, 'top': y_nom, 'height': 13, 'horizontalAlignment': 1}],
+                  'font': 'Arial;13;0', 'parentStyle': True, 'left': left, 'top': y_comp, 'width': w + 1, 'height': alto_comp,
                   'stereotypeLabel': ref(l0), 'nameLabel': ref(l1), 'namespaceLabel': ref(l2), 'propertyLabel': ref(l3)},
                  {'_type': 'UMLLinePartView', '_id': lp, '_parent': ref(vid), 'model': ref(ll_id), 'font': 'Arial;13;0',
-                  'parentStyle': False, 'left': cx, 'top': 106, 'width': 1, 'height': H - 66}],
+                  'parentStyle': False, 'left': cx, 'top': y_linea, 'width': 1, 'height': H - (y_linea - 40)}],
              'font': 'Arial;13;0', 'parentStyle': False, 'left': left, 'top': 40, 'width': w, 'height': H,
-             'stereotypeDisplay': 'icon', 'nameCompartment': ref(ncid), 'linePart': ref(lp)}
+             'nameCompartment': ref(ncid), 'linePart': ref(lp)}
+        if icono:
+            v['stereotypeDisplay'] = 'icon'
         vistas.append(v)
         linepart[c] = lp
-    nuevos = []
+    nuevos, ligados = [], 0
     for k, (o, t, nom, rep, y) in enumerate(plan):
         mid = doc.new_id()
         m = {'_type': 'UMLMessage', '_id': mid, '_parent': ref(inter['_id']), 'name': nom,
              'source': ref(lifeline[o]), 'target': ref(lifeline[t])}
         if rep:
             m['messageSort'] = 'reply'
+            ligada = None
+        else:
+            ligada = ligar_mensaje(doc, m, tipo_de[t])
+            if ligada:
+                ligados += 1
         nuevos.append(m)
         xo, xt = centro_ll[o], centro_ll[t]
         texto = f'{k + 1} : {nom}'
@@ -2786,6 +2993,8 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
              'nameLabel': ref(sv[0]), 'stereotypeLabel': ref(sv[1]), 'propertyLabel': ref(sv[2]), 'activation': ref(sv[3])}
         if rep:
             v['subViews'][3]['visible'] = False
+        if ligada:
+            v['showType'] = False  # muestra los argumentos del mensaje, no los tipos de la operacion
         vistas.append(v)
     # lo conservado que cuelga de una vista regenerada (p. ej. el enlace de una nota a una lifeline vieja) se descarta
     # y se reporta; lo demas queda encima de lo generado
@@ -2798,13 +3007,37 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
             otras.remove(v)
             quitados |= _ids_y_refs(v)[0]
             descartadas.append(v['_type'])
+    if fragmentos is not None:
+        # los fragmentos se vuelven a dibujar con los mensajes nuevos: los anteriores salen (vista y modelo)
+        viejos_fr = [v for v in otras if v['_type'] == 'UMLCombinedFragmentView']
+        quitar = {(v.get('model') or {}).get('$ref') for v in viejos_fr}
+        otras = [v for v in otras if v not in viejos_fr]
+        inter['fragments'] = [f for f in inter.get('fragments') or []
+                              if not (isinstance(f, dict) and f.get('_id') in quitar)]
+    textos = {x['texto'] for x in notas}
+    otras = [v for v in otras if not (v['_type'] == 'UMLNoteView' and v.get('text') in textos)]
     vistas += otras
     inter['messages'] = nuevos
     dg['ownedViews'] = vistas
+    for x, h in zip(notas, alto_nota):
+        k = x['antes']
+        if k < n_msg:
+            o, t = plan[k][0], plan[k][1]
+            antes = sum(hh + 12 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) > notas.index(x))
+            hay = empiezan(k) or sep[k]
+            base = (ys[k] - 30 - CABECERA_FRAGMENTO * empiezan(k) - (4 if sep[k] else 0)) if hay else ys[k] - 20
+            y_nota = base - 8 - antes - h
+        else:
+            o, t = plan[-1][0], plan[-1][1]
+            antes = sum(hh + 12 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) < notas.index(x))
+            y_nota = ys[-1] + 30 + cierre[n_msg] + antes
+        nota(doc, dg, x['texto'], min(centro_ll[o], centro_ll[t]) + 15, round(y_nota), x['ancho'], h)
     derecha = max(centro_ll[c] + ancho_ll[c] - ancho_ll[c] // 2 for c in claves)
     derecha = max([derecha] + [round(caja_etiqueta(k, o, t, nom, y)[1]) if o == t else
                                round((centro_ll[o] + centro_ll[t]) / 2 + ancho13(f'{k + 1} : {nom}') / 2)
-                               for k, (o, t, nom, rep, y) in enumerate(plan)])
+                               for k, (o, t, nom, rep, y) in enumerate(plan)] + [g['der'] for g in geo.values()] +
+                   [min(centro_ll[plan[min(x['antes'], n_msg - 1)][0]], centro_ll[plan[min(x['antes'], n_msg - 1)][1]]) + 15
+                    + x['ancho'] for x in notas])
     for fr in frames:
         fr['left'] = 8; fr['top'] = 10; fr['width'] = derecha + 28 - 8; fr['height'] = fin + 26 - 10
         for s in fr.get('subViews', []):
@@ -2819,4 +3052,5 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     doc.reindex()
     return {'mensajes': len(nuevos), 'lifelines': len(participantes), 'alto': fin, 'ancho': derecha,
             'lifelines_quitadas': len(viejos_ll - nuevos_ll), 'roles_quitados': len(roles_libres), 'ajustes': empujados,
-            'vistas_conservadas': len(otras), 'vistas_descartadas': descartadas}
+            'vistas_conservadas': len(otras), 'vistas_descartadas': descartadas, 'mensajes_ligados': ligados,
+            'notas': len(notas), '_fragmentos': [geo[i] for i in range(len(frags))]}

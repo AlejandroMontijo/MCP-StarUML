@@ -1063,16 +1063,25 @@ def t_nota(a):
     return escribir(doc, a, {'vista': nv['_id'], 'alto': nv['height']})
 
 
+OPERANDOS = {'type': 'array', 'description': 'Operandos en orden: el primero empieza en desde y cada otro en su '
+                                            'mensaje, p. ej. [{"guarda": "hay danios", "desde": 4}, {"guarda": "else", '
+                                            '"desde": 9}]',
+             'items': obj({'guarda': S(), 'desde': N(description='Numero del primer mensaje del operando')})}
+
+
 @tool('mdj_fragmento', 'Encierra mensajes de un diagrama de secuencia en un fragmento combinado (loop, opt, alt, break, '
       'par...) con su guarda: desde y hasta son los numeros de los mensajes (los de mdj_secuencia). Un operando por '
-      'guarda; con alt, la segunda suele ser "else". En analisis el curso solo usa loop (los demas los marca '
-      'mdj_validar); en diseno se permiten todos. Hazlo despues de mdj_secuencia_generar, que rehace los mensajes.',
+      'guarda; con alt, la segunda suele ser "else". Con operandos cada uno encierra sus mensajes (alt con mensajes '
+      'en la rama else). En analisis el curso solo usa loop (los demas los marca mdj_validar); en diseno se permiten '
+      'todos. No mueve los mensajes: para que cada fragmento tenga su espacio (cabecera, guardas, anidados) pasalos '
+      'en fragmentos de mdj_secuencia_generar.',
       obj({'archivo': ARCHIVO, 'diagrama': S(), 'operador': S(enum=list(U.OPERADORES)),
            'desde': N(description='Numero del primer mensaje que encierra'),
            'hasta': N(description='Numero del ultimo mensaje que encierra'),
            'nombre': S(description='Nombre del fragmento (opcional)'),
            'guardas': {'type': 'array', 'items': S(), 'description': 'Una por operando, p. ej. ["por cada unidad"] o '
                                                                      '["hay danios", "else"]'},
+           'operandos': OPERANDOS,
            'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'diagrama', 'operador', 'desde', 'hasta']),
       rw('Fragmento'))
 def t_fragmento(a):
@@ -1081,7 +1090,7 @@ def t_fragmento(a):
         if not float(a[k]).is_integer():
             raise M.MdjError(f'"{k}" es el numero de un mensaje')
     r = U.fragmento(doc, a['diagrama'], a['operador'], int(a['desde']), int(a['hasta']), a.get('nombre') or '',
-                    a.get('guardas') or [])
+                    a.get('guardas') or [], a.get('operandos'))
     r['fragmentos_marcados'] = [x for x in M.reglas_oose(doc, 'control_entidad')['problemas'] if 'fragmento' in x]
     return escribir(doc, a, r)
 
@@ -1092,7 +1101,10 @@ def t_fragmento(a):
       'cuya etiqueta caeria sobre una activacion; si aun asi queda alguna, lo avisa en ajustes. Un mensaje '
       'con de == a es un auto-mensaje (lazo a la derecha con activacion anidada). Reusa roles y lifelines existentes del '
       'mismo tipo y conserva el marco. En una secuencia de analisis la respuesta trae tambien la revision del flujo '
-      '(flujo: pantallas a la vista y alterno desde el desvio, como mdj_secuencia_revisar).',
+      '(flujo: pantallas a la vista y alterno desde el desvio, como mdj_secuencia_revisar). Cada mensaje que no es '
+      'respuesta se liga a la operacion de su destino con ese nombre y numero de argumentos (signature y arguments). '
+      'Las lifelines de analisis (actor, boundary, control, entity) van con icono y las de diseno con el nombre en '
+      'una caja.',
       obj({'archivo': ARCHIVO, 'diagrama': S(),
            'lifelines': {'type': 'array', 'description': 'En orden de izquierda a derecha',
                          'items': obj({'clave': S(), 'tipo': S(description='Nombre o id de la clase/actor')}, ['clave', 'tipo'])},
@@ -1101,6 +1113,19 @@ def t_fragmento(a):
                                                       ['de', 'a', 'nombre'])},
            'opciones': {'type': 'object', 'description': 'y_inicio, espaciado [a,b], espaciado_izq_der [a,b], extra_flujo [a,b], '
                                                          'semilla, margen_etiqueta, separacion_minima'},
+           'fragmentos': {'type': 'array', 'description': 'Fragmentos combinados (loop, opt, alt...) por numero de '
+                                                         'mensaje; pueden ir uno dentro de otro. Se deja el espacio de su '
+                                                         'cabecera y de cada guarda, y en cada operando la activacion de '
+                                                         'quien llama sigue abierta. Si se pasa (aunque sea []), los '
+                                                         'fragmentos que ya tenia el diagrama se quitan',
+                          'items': obj({'operador': S(enum=list(U.OPERADORES)), 'desde': N(), 'hasta': N(),
+                                        'nombre': S(), 'guarda': S(description='Guarda del unico operando'),
+                                        'operandos': OPERANDOS}, ['operador', 'desde', 'hasta'])},
+           'notas': {'type': 'array', 'description': 'Notas junto a un mensaje: se deja su hueco antes (o despues) de '
+                                                    'ese mensaje y se ponen a su izquierda. Una nota con el mismo texto '
+                                                    'que ya estaba se reemplaza',
+                     'items': obj({'texto': S(), 'antes': N(description='Numero de mensaje'),
+                                   'despues': N(description='Numero de mensaje'), 'ancho': N()}, ['texto'])},
            'metodos': S(enum=list(M.METODOS_OOSE), description='Que metodos admite la revision OOSE de la respuesta: '
                                                               'ninguno (default), control_getset o control_entidad, '
                                                               'como en mdj_validar'),
@@ -1108,7 +1133,11 @@ def t_fragmento(a):
       rw('Generar secuencia', destructive=True))
 def t_sec_generar(a):
     doc = M.Doc(a['archivo'])
-    info = M.generar_secuencia(doc, a['diagrama'], a['lifelines'], a['mensajes'], a.get('opciones'))
+    info = M.generar_secuencia(doc, a['diagrama'], a['lifelines'], a['mensajes'], a.get('opciones'),
+                               a.get('fragmentos'), a.get('notas'))
+    dg = doc.diagram(a['diagrama'])
+    info['fragmentos'] = [U.dibujar_fragmento(doc, dg, g['operador'], g['nombre'], g['izq'], g['arriba'], g['der'],
+                                              g['abajo'], g['operandos'])['fragmento'] for g in info.pop('_fragmentos')]
     oose = M.reglas_oose(doc, a.get('metodos') or 'ninguno')  # antes de guardar: si fallara, no debe quedar un archivo escrito con respuesta de error
     try:
         flujo = CO.revisar_flujo(doc, a['diagrama'])
