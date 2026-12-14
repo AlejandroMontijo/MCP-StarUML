@@ -1463,37 +1463,109 @@ def reglas_comportamiento(doc):
     return {'problemas': prob, 'avisos': avisos}
 
 
+def emparejar(doc_a, doc_b):
+    """{id en b: id en a} de los elementos que son el mismo. Por id si existe en los dos; si no (dos archivos hechos
+    por separado, p. ej. un modelo rehecho con el MCP), por su lugar en el arbol: mismo campo del contenedor ya
+    emparejado, mismo tipo y nombre, y entre iguales, en orden."""
+    par = {}
+
+    def es_ref(v):
+        return isinstance(v, dict) and set(v) == {'$ref'}
+
+    def walk(a, b):
+        if isinstance(a, dict) and isinstance(b, dict):
+            if isinstance(a.get('_id'), str) and isinstance(b.get('_id'), str):
+                par[b['_id']] = a['_id']
+            for k, vb in b.items():
+                va = a.get(k)
+                if k == '_parent' or es_ref(vb) or va is None:
+                    continue
+                if isinstance(vb, list) and isinstance(va, list):
+                    usados = set()
+                    for x in vb:
+                        if not isinstance(x, dict):
+                            continue
+                        clave = (x.get('_type'), x.get('name'))
+                        y = next((y for j, y in enumerate(va) if j not in usados and isinstance(y, dict)
+                                  and y.get('_id') == x.get('_id')), None) or \
+                            next((y for j, y in enumerate(va) if j not in usados and isinstance(y, dict)
+                                  and (y.get('_type'), y.get('name')) == clave), None)
+                        if y is not None:
+                            usados.add(next(j for j, z in enumerate(va) if z is y))
+                            walk(y, x)
+                elif isinstance(vb, dict) and isinstance(va, dict):
+                    walk(va, vb)
+    walk(doc_a.d, doc_b.d)
+    return par
+
+
+_CAMPOS_DIFF = ('name', 'documentation', 'multiplicity', 'navigable', 'aggregation', 'stereotype', 'messageSort', 'type',
+                'visibility', 'isStatic', 'isAbstract', 'isReadOnly', 'direction', 'defaultValue', 'signature',
+                'arguments', 'assignmentTarget', 'interactionOperator', 'guard', 'reference', 'source', 'target',
+                'raisedExceptions', 'represent')
+
+
 def diff(doc_a, doc_b):
+    """Diferencias de modelo de a a b. Los elementos se emparejan por id o, en dos archivos hechos por separado, por
+    su lugar en el arbol (emparejar): asi tambien se comparan un modelo y su reconstruccion."""
     A, B = doc_a.ids, doc_b.ids
+    par = emparejar(doc_a, doc_b)
+    de_a = {v: k for k, v in par.items()}
     isview = lambda t: t.endswith('View') or t in ('EdgeLabelView', 'LabelView')
-    gone = [i for i, o in A.items() if o and i not in B and not isview(o['_type'])]
-    new = [i for i, o in B.items() if o and i not in A and not isview(o['_type'])]
+    gone = [i for i, o in A.items() if o and i not in de_a and not isview(o['_type'])]
+    new = [i for i, o in B.items() if o and i not in par and not isview(o['_type'])]
     cuenta = lambda ids, lst: {t: sum(1 for i in lst if ids[i]['_type'] == t) for t in {ids[i]['_type'] for i in lst}}
-    out = {'quitados': cuenta(A, gone), 'agregados': cuenta(B, new), 'detalle_quitados': [], 'detalle_agregados': [], 'cambios': [], 'diagramas': []}
+    out = {'emparejados_por_lugar': sum(1 for b, a in par.items() if a != b and not isview(B[b]['_type'])),
+           'quitados': cuenta(A, gone), 'agregados': cuenta(B, new), 'detalle_quitados': [], 'detalle_agregados': [],
+           'cambios': [], 'diagramas': []}
     for lst, ids, doc, key in ((gone, A, doc_a, 'detalle_quitados'), (new, B, doc_b, 'detalle_agregados')):
         for i in lst:
             o = ids[i]; t = o['_type']
-            if t in ('UMLClass', 'UMLActor', 'UMLUseCase', 'UMLNote', 'UMLPackage') or 'Diagram' in t:
-                out[key].append(f"{t} {o.get('name', '')}")
+            if t in ('UMLClass', 'UMLActor', 'UMLUseCase', 'UMLNote', 'UMLPackage', 'UMLInterface', 'UMLModel',
+                     'UMLSubsystem', 'UMLOperation', 'UMLInteraction', 'UMLCollaboration') or 'Diagram' in t:
+                out[key].append(f"{t} {ruta_de(doc, i)}")
             elif t == 'UMLAssociation':
                 out[key].append(f"Asociacion {doc.name_of(o['end1']['reference']['$ref'])} -- {doc.name_of(o['end2']['reference']['$ref'])}")
-            elif t == 'UMLAttribute' and ids.get(doc.parent.get(i), {}) and ids[doc.parent[i]]['_type'] == 'UMLClass':
+            elif t == 'UMLAttribute' and ids.get(doc.parent.get(i), {}) and ids[doc.parent[i]]['_type'] in ('UMLClass', 'UMLInterface', 'UMLSubsystem'):
                 out[key].append(f"Atributo {doc.name_of(doc.parent[i])}.{o.get('name')}")
-    for i, a in A.items():
-        b = B.get(i)
-        if a and b and not isview(a['_type']):
-            for k in ('name', 'documentation', 'multiplicity', 'navigable', 'aggregation', 'stereotype', 'messageSort'):
-                if a.get(k) != b.get(k):
-                    out['cambios'].append(f"{a['_type']} {doc_a.name_of(i)}: {k} {str(a.get(k))[:60]!r} -> {str(b.get(k))[:60]!r}")
-            if a['_type'] == 'UMLAssociationEnd' and a.get('reference') != b.get('reference'):
-                out['cambios'].append(f"Extremo de asociacion {i}: {doc_a.name_of(a['reference']['$ref'])} -> {doc_b.name_of(b['reference']['$ref'])}")
-    for i, a in A.items():
+            elif t in ('UMLMessage', 'UMLDependency', 'UMLInterfaceRealization', 'UMLGeneralization'):
+                out[key].append(f"{t} {doc.name_of(_ref_de(o.get('source')))} -> {doc.name_of(_ref_de(o.get('target')))}"
+                                + (f": {o.get('name')}" if o.get('name') else ''))
+
+    def valor(v, doc, traducir):
+        """Para comparar: una referencia vale por el elemento al que apunta (en b, traducido a su par en a)."""
+        if isinstance(v, dict) and set(v) == {'$ref'}:
+            return ('ref', traducir(v['$ref']))
+        if isinstance(v, list):
+            return [valor(x, doc, traducir) for x in v]
+        return v
+
+    def legible(v, doc):
+        if isinstance(v, dict) and set(v) == {'$ref'}:
+            return '-> ' + doc.name_of(v['$ref'])
+        if isinstance(v, list):
+            return '[' + ', '.join(legible(x, doc) for x in v) + ']'
+        return repr(v)[:60]
+    for ib, ia in par.items():
+        a, b = A.get(ia), B.get(ib)
+        if not a or not b or isview(a['_type']):
+            continue
+        for k in _CAMPOS_DIFF:
+            if valor(a.get(k), doc_a, lambda r: r) != valor(b.get(k), doc_b, lambda r: par.get(r, ('solo en b', r))):
+                donde = ruta_de(doc_a, ia) if a.get('name') or a['_type'] not in ('UMLParameter', 'UMLAssociationEnd') \
+                    else f'{ruta_de(doc_a, doc_a.parent.get(ia))} ({a["_type"]})'
+                out['cambios'].append(f"{a['_type']} {donde}: {k} {legible(a.get(k), doc_a)} -> {legible(b.get(k), doc_b)}")
+    for ia, a in A.items():
         if a and 'Diagram' in a['_type']:
-            b = B.get(i)
+            b = B.get(de_a.get(ia))
             na, nb = len(a.get('ownedViews', [])), len(b.get('ownedViews', [])) if b else None
             if na != nb:
-                out['diagramas'].append(f"{a.get('name')}: {na} -> {nb} vistas")
+                out['diagramas'].append(f"{ruta_de(doc_a, ia)}: {na} -> {nb} vistas")
     return out
+
+
+def _ref_de(v):
+    return v.get('$ref') if isinstance(v, dict) else None
 
 
 # ---------------------------------------------------------------------------

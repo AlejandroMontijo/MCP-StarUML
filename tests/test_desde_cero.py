@@ -174,3 +174,25 @@ def test_ruta_de_una_clase_no_se_confunde_con_su_constructor(tmp_path):
     # ': void' se guarda como lo escribe StarUML
     adto = next(o for o in doc.find('UMLClass:EquipoBO')['operations'] if o['name'] == 'aDTO')
     assert [(x.get('direction'), x.get('type')) for x in adto['parameters']] == [('return', 'void')]
+
+
+def test_diff_compara_un_modelo_con_su_reconstruccion(tmp_path):
+    def armar(nombre, tipo_id):
+        p = str(tmp_path / nombre)
+        ok(tool('mdj_proyecto_crear', archivo=p, nombre='CU', vistas_4_1=True))
+        ok(tool('mdj_paquete_crear', archivo=p, nombre='BO', dentro_de='Logical View'))
+        ok(tool('mdj_clase_crear', archivo=p, paquete='BO', nombre='EquipoBO', atributos=[f'-id: {tipo_id}', '-nombre: String']))
+        ok(tool('mdj_clase_crear', archivo=p, paquete='BO', nombre='UnidadBO'))
+        ok(tool('mdj_operaciones', archivo=p, clase='EquipoBO', operaciones=['+buscar(id: Long): UnidadBO']))
+        ok(tool('mdj_asociacion_crear', archivo=p, desde='EquipoBO', hacia='UnidadBO', mult_hacia='0..*'))
+        return p
+    a, b = armar('a.mdj', 'Long'), armar('b.mdj', 'Integer')
+    r = ok(tool('mdj_diff', archivo_a=a, archivo_b=b))
+    assert r['quitados'] == {} and r['agregados'] == {} and r['emparejados_por_lugar'] > 100
+    assert r['cambios'] == ["UMLAttribute Logical View / BO / EquipoBO / id: type 'Long' -> 'Integer'"]
+    # el tipo como referencia vale por la clase a la que apunta, aunque los ids sean otros
+    ok(tool('mdj_operaciones', archivo=b, clase='EquipoBO', operaciones=['+buscar(id: Long): EquipoBO']))
+    r = ok(tool('mdj_diff', archivo_a=a, archivo_b=b))
+    assert any('type -> UnidadBO -> -> EquipoBO' in c for c in r['cambios'])
+    ok(tool('mdj_clase_crear', archivo=b, paquete='BO', nombre='Extra'))
+    assert ok(tool('mdj_diff', archivo_a=a, archivo_b=b))['detalle_agregados'] == ['UMLClass Logical View / BO / Extra']
