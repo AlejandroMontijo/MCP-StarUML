@@ -84,8 +84,9 @@ def _buscar_ejecutable(variable, rutas, nombres):
 
 
 # donde se busca la app en macOS: instalada, y en un .dmg montado (StarUML 8 se puede usar sin instalar)
-_STARUML_MAC = ('~/Applications/StarUML.app/Contents/MacOS/StarUML', '/Applications/StarUML.app/Contents/MacOS/StarUML')
-_STARUML_DMG = '/Volumes/*/StarUML.app/Contents/MacOS/StarUML'
+# (patrones: macOS nombra "StarUML 2.app" a una segunda copia instalada junto a otra version)
+_STARUML_MAC = ('~/Applications/StarUML*.app/Contents/MacOS/StarUML', '/Applications/StarUML*.app/Contents/MacOS/StarUML')
+_STARUML_DMG = '/Volumes/*/StarUML*.app/Contents/MacOS/StarUML'
 
 
 def version_staruml(cli=None):
@@ -112,7 +113,7 @@ def staruml_cli():
     /Applications) y la de un .dmg montado (/Volumes/StarUML 8.1.0/StarUML.app) y, si hay varias, gana la version mas
     nueva (a la par, la del orden de busqueda); luego Linux, Windows y el PATH."""
     if not os.environ.get('STARUML_MCP_STARUML_BIN'):
-        mac = [os.path.expanduser(p) for p in _STARUML_MAC] + sorted(glob.glob(_STARUML_DMG))
+        mac = [x for p in _STARUML_MAC for x in sorted(glob.glob(os.path.expanduser(p)))] + sorted(glob.glob(_STARUML_DMG))
         hay = [p for p in mac if os.path.exists(p)]
         if hay:
             return max(hay, key=_clave_version)
@@ -389,6 +390,11 @@ class Doc:
                 recargar = True
                 descartar = bool(e.get('modificado'))
             elif not force:
+                if e and e.get('otro_archivo') and not e.get('archivo'):
+                    raise MdjError('StarUML esta abierto con un modelo sin archivo asociado (uno nuevo sin guardar, o '
+                                   'uno que cargo el MCP y del que ya no queda registro) y no se puede saber si es este. '
+                                   'En StarUML usa File > Save As sobre este .mdj (o cierralo sin guardar y abre este '
+                                   'archivo), o usa forzar=true si sabes que no hay nada que perder en StarUML.')
                 if e and e.get('otro_archivo'):
                     raise MdjError(f'StarUML esta abierto con otro archivo ({e.get("archivo") or "sin guardar"}). Abre en '
                                    'StarUML este .mdj (el MCP lo escribe y StarUML lo recarga solo), cierralo, o usa '

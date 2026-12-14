@@ -218,3 +218,18 @@ def test_la_8_tapa_su_propia_linea_con_el_fondo_de_su_etiqueta(vacio, tmp_path):
     # sin fondo, la propia tambien pasa sobre el texto
     r = _revisar(tmp_path, vacio, dg, CABEZA_8 + otra + propia + texto + '</g></svg>', 'sin_fondo.svg')
     assert [p.split(' [')[0] for p in r['problemas']] == ['LINEA SOBRE TEXTO "monto"']
+
+
+def test_staruml_instalada_con_otro_nombre_tambien_cuenta(apps, monkeypatch):
+    # macOS nombra "StarUML 2.app" a la 8.1 instalada junto a la 7
+    siete = _app(str(apps / 'Applications'), '7.0.0')
+    otra = str(apps / 'Applications' / 'StarUML 2.app' / 'Contents' / 'MacOS' / 'StarUML')
+    os.makedirs(os.path.dirname(otra))
+    open(otra, 'w').close()
+    with open(os.path.join(os.path.dirname(os.path.dirname(otra)), 'Info.plist'), 'wb') as f:
+        plistlib.dump({'CFBundleShortVersionString': '8.1.0'}, f)
+    monkeypatch.setattr(M, '_STARUML_MAC', (str(apps / 'home' / 'StarUML*.app/Contents/MacOS/StarUML'),
+                                            str(apps / 'Applications' / 'StarUML*.app' / 'Contents' / 'MacOS' / 'StarUML')))
+    assert M.staruml_cli() == otra and M.version_staruml() == '8.1.0'
+    os.remove(otra)
+    assert M.staruml_cli() == siete
