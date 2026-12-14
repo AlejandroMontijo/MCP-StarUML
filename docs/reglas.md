@@ -133,6 +133,11 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
 - Lifelines: height = fin - 40; linePart top = 106 y height = h - 66. El marco se ajusta
   al contenido.
 - Una lifeline sin nombre con rol tipado se ve como ": Tipo".
+- Si el diagrama de secuencia se crea en un paquete, StarUML pone la interacción en una colaboración y
+  los roles de las lifelines son sus atributos. Si se crea en un clasificador (un subsistema, una
+  clase), la interacción va directo en él y los roles son atributos del clasificador.
+  `mdj_secuencia_generar` rehace las dos; en un clasificador solo reusa como rol un atributo que ya
+  representa una lifeline (los demás son atributos suyos).
 - Una secuencia de análisis es un solo camino: el flujo básico es el camino feliz y cada flujo alterno va en su
   propio diagrama. Solo se usa `loop`; `alt`, `opt`, `break`, `par`... reparten caminos en un diagrama y
   `mdj_validar` los marca como problema (en una secuencia de diseño sí se usan). Lo que depende de una condición
@@ -308,6 +313,13 @@ Convenciones y estándares de buenas prácticas de análisis, diseño y arquitec
   dataclasses en Python, propiedades automáticas en PascalCase y `namespace` en C#.
   Los constructores del diagrama salen como constructores con su visibilidad (no como
   métodos); sin ninguno, Java lleva uno vacío.
+  - Java: los atributos y las operaciones de clase (`isStatic`) salen con `static`. Un atributo de
+    clase (la instancia de un Singleton) no lleva get/set: su `getInstance()` es la operación del
+    diagrama, de clase y con el tipo que diga (la interfaz del BO, no la clase). Un método de
+    clase de una interfaz lleva cuerpo y las clases que la implementan no lo repiten.
+  - Java: se importan los tipos que usa el código fuera de `java.lang` y `java.util`: de
+    `java.math` y `java.time`, y de Swing y AWT (`JFrame`, `JPanel`, `AbstractButton`,
+    `CardLayout`, `ActionEvent`...). No se importa uno que se llama como una clase del modelo.
 - `staruml_programa_a_diagrama`: dibuja el diagrama de clases de un programa ya hecho.
   - Modelo: un paquete del programa con sus paquetes (anidados como en Java), clases,
     interfaces, enumeraciones y records; atributos y métodos con visibilidad, `static` y

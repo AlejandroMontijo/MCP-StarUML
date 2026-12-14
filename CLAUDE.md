@@ -332,8 +332,21 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   de clases de robustez (las ventanas `...Frame` con ícono de boundary llevan métodos) y quien empieza la
   interacción no necesita activación.
 - `mdj_secuencia_generar` devuelve `flujo`, con las mismas revisiones de flujo.
+- Con el modelo final como `STARUML_MCP_MODELO_REAL` salieron cuatro fallas que ya estaban antes
+  (`tests/test_fase_de_diseno.py`):
+  - El Java de la capa de presentación usaba Swing y AWT sin importarlos: `_IMPORTS_JAVA` los trae, salvo si una clase
+    del modelo se llama igual (`del_modelo`).
+  - El Java de un Singleton cambiaba su `getInstance()` de clase por el get de su campo `instance` (sin `static` y con
+    el tipo de la clase, no el de su interfaz) y le agregaba `setInstance`. La extracción guarda `estatico` y el
+    generador de Java lo usa: un campo de clase no lleva get/set.
+  - `generar_secuencia` exigía una colaboración: StarUML guarda la interacción de un diagrama creado en un subsistema
+    directo en él, con los roles entre sus atributos. Ahora el contexto puede ser cualquier clasificador y solo se
+    reusan como rol los atributos que ya representa una lifeline.
+  - `_regenerar` (`tests/test_correcciones_robustez.py`) buscaba el control por nombre y el modelo tiene dos (el de
+    análisis y el de diseño): ahora toma el que está dibujado.
 - Pendiente: comparar el diagrama de componentes con los proyectos reales (módulos de Maven y sus dependencias).
-- Lo cubren `tests/test_flujos.py` y `tests/test_revision_modelo.py` (fallan sin estos cambios);
+- Lo cubren `tests/test_flujos.py`, `tests/test_revision_modelo.py` y `tests/test_fase_de_diseno.py` (fallan sin
+  estos cambios);
   `test_modelo_de_ejemplo_sin_problemas_y_no_escribe` ya no espera el aviso de navegación del control a la pantalla.
 
 ## 4. Convenciones y Reglas Inquebrantables
