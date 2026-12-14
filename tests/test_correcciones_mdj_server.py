@@ -97,13 +97,13 @@ def test_asociacion_no_acepta_un_diagrama_como_extremo(modelo):
     antes = _bytes(modelo)
     for hacia in ('cu_1_FB', dg['_id']):
         r = tool('mdj_asociacion_crear', archivo=modelo, desde='Cuenta', hacia=hacia)
-        assert 'clases, actores o interfaces' in r['error'], r
+        assert 'clases, actores, interfaces o casos de uso' in r['error'], r
     r = tool('mdj_asociacion_crear', archivo=modelo, desde=dg['_id'], hacia='Cuenta')
-    assert 'clases, actores o interfaces' in r['error']
+    assert 'clases, actores, interfaces o casos de uso' in r['error']
     asoc = next(o for o in doc.ids.values() if o and o['_type'] == 'UMLAssociation')
     for clase in ('cu_1', dg['_id']):
         r = tool('mdj_asociacion_editar', archivo=modelo, asociacion=asoc['_id'], extremo=2, clase=clase)
-        assert 'clases, actores o interfaces' in r['error'], r
+        assert 'clases, actores, interfaces o casos de uso' in r['error'], r
     assert _bytes(modelo) == antes
 
 
@@ -191,10 +191,12 @@ DESTRUCTIVAS = {'staruml_exportar', 'svg_recortar', 'staruml_ver_visual', 'staru
                 'staruml_codigo_a_diagrama', 'staruml_programa_a_diagrama', 'mdj_diagrama_crear', 'mdj_renombrar',
                 'mdj_documentacion', 'mdj_atributos', 'mdj_asociacion_editar', 'mdj_borrar', 'mdj_vista_mover',
                 'mdj_linea_ruta', 'mdj_linea_etiqueta', 'mdj_nota', 'mdj_secuencia_generar',
-                'mdj_robustez_generar', 'staruml_vivo_imagen', 'staruml_vivo_script'}
+                'mdj_robustez_generar', 'staruml_vivo_imagen', 'staruml_vivo_script', 'mdj_operaciones',
+                'mdj_vista_opciones'}
 # solo agregan
 ADITIVAS = {'mdj_respaldar', 'mdj_clase_crear', 'mdj_paquete_crear', 'mdj_dibujar', 'mdj_diagrama_generar',
-            'mdj_elemento_crear', 'mdj_relacion_crear', 'mdj_asociacion_crear', 'mdj_vista_agregar'}
+            'mdj_elemento_crear', 'mdj_relacion_crear', 'mdj_asociacion_crear', 'mdj_vista_agregar',
+            'mdj_fragmento', 'mdj_proyecto_crear'}
 
 
 def test_anotaciones_de_todas_las_herramientas():

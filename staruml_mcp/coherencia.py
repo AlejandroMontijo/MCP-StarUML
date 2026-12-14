@@ -550,9 +550,10 @@ GRUPOS = ('UMLPackage', 'UMLModel', 'UMLSubsystem', 'Project')
 def tipo_de_flujo(dg, it):
     """'basico', 'alterno' o None, por el nombre del diagrama o, si no lo dice, por el de su interaccion."""
     for nombre in (dg.get('name'), it.get('name')):
-        if _ALTERNO.search(_txt(nombre)):
+        nombre = unicodedata.normalize('NFC', _txt(nombre))  # 'básico' escrito con el acento aparte (macOS)
+        if _ALTERNO.search(nombre):
             return 'alterno'
-        if _BASICO.search(_txt(nombre)):
+        if _BASICO.search(nombre):
             return 'basico'
     return None
 
@@ -719,8 +720,13 @@ def _pantallas(doc, idx, dg, it, lls, msgs, basico):
             actual = vista.get(a)
             if actual is None:
                 nota = m['y'] is not None and any(t < m['y'] for t in notas)
+                abre = next((x for x in (basico[1] if basico else []) if _muestra(x) and x['firma'][1] == m['firma'][1]),
+                            None)  # en un alterno: el mensaje del basico que abre esa pantalla
                 if not nota and (m['firma'][1], m['firma'][2]) not in del_basico:
-                    out.append(('avisos', m, f'{m["es"]} empieza en {m["et"]}, pero el diagrama no dice como se abre: '
+                    out.append(('avisos', m, f'{m["es"]} empieza en {m["et"]}, que en {basico[0]} abre el mensaje '
+                                f'{abre["n"]} ({abre["texto"]}), pero el diagrama no dice de que paso de {basico[0]} '
+                                'sale: pon al inicio una nota que lo diga' if abre else
+                                f'{m["es"]} empieza en {m["et"]}, pero el diagrama no dice como se abre: '
                                 'si es la pantalla de entrada, pon al inicio una nota que diga desde donde se abre (p. '
                                 'ej. desde el menu principal); si no, falta el mensaje del control que la muestra'))
             elif actual[0] != b:
@@ -1065,6 +1071,7 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
     usan_pantallas = {_ref(m.get('source')) for m in msgs if m.get('messageSort') != 'reply'
                       and (lls.get(_ref(m.get('source'))) or {}).get('kind') == 'actor'
                       and (lls.get(_ref(m.get('target'))) or {}).get('kind') == 'boundary'}
+    llamados = set()  # lifelines a las que alguien ya llamo: quien empieza recibe sus datos de fuera del diagrama
     for n, m in enumerate(msgs, 1):
         sid, tid = _ref(m.get('source')), _ref(m.get('target'))
         s, t = lls.get(sid), lls.get(tid)
@@ -1139,11 +1146,16 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
             usadas.update(o['_id'] for o in elegidas)
 
         # 4. argumentos que no salen de ningun lado
-        if parametros and args and ts is not None and tt is not None and s['kind'] != 'actor':
+        if parametros and args and ts is not None and tt is not None and s['kind'] != 'actor' and sid in llamados:
             alc = idx.alcance(ts['_id'], tt['_id'])
             rec = recibidos[sid]
             cerca = idx.cerca(ts['_id'], tt['_id']) | palabras_ll
-            completos = alc.completos | idx.globales | nombres_ll | rec.completos | cerca
+            # la variable de un loop ("por cada trabajo", "trabajo : trabajos") sale de su guarda
+            guardas = set()
+            for op_id in (ubic.get(m.get('_id')) or {}).values():
+                for w in re.findall(r'[^\W\d]\w*', _txt((doc.ids.get(op_id) or {}).get('guard'))):
+                    guardas |= _variantes(_norm(w))
+            completos = alc.completos | idx.globales | nombres_ll | rec.completos | cerca | guardas
             partes = alc.partes | rec.partes | cerca
             sueltas = rec.partes - idx.rotulos  # solicitado (de equipoSolicitado) si; renta (de diasRenta) no
             faltan, vistos = [], set()
@@ -1187,6 +1199,7 @@ def _revisar_una(doc, idx, dg, it, metodos, parametros, dg_clases, dibujados, us
                     hallazgo(probs, 'replies', f'No hay una llamada pendiente de {et} a {es}: la del mensaje '
                              f'{previa[0]} {cuando}')
         elif not rep:
+            llamados.add(tid)
             # quien manda esta activo por la ultima llamada que recibio: lo que llamo despues ya regreso
             j = next((k for k in range(len(pendientes) - 1, -1, -1) if pendientes[k][2] == sid), None)
             _cerrar(pendientes, 0 if j is None else j + 1, None if j is None else sid, cerradas,

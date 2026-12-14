@@ -512,8 +512,8 @@ def _contenedor(doc, dentro_de, dueno=None):
     preferidos = [o for o in cands if dueno and dueno != 'UMLPackage' and es_subtipo(o['_type'], dueno)] or \
         [o for o in cands if o['_type'] in CONTENEDORES]
     if len(preferidos) != 1:
-        opts = ', '.join(f"{c['_type']}:{c['_id']}" for c in cands[:6])
-        raise MdjError(f'"{dentro_de}" es ambiguo ({opts}). Usa el id o Tipo:Nombre.')
+        raise MdjError(f'"{dentro_de}" es ambiguo ({doc.opciones(cands)}). Usa el id, Tipo:Nombre o la ruta con sus '
+                       f'carpetas ({doc.ruta_corta(cands[0])}).')
     elegido = preferidos[0]
     otros = sorted({c['_type'] for c in cands if c is not elegido})
     return elegido, (f'"{dentro_de}" lo comparten varios elementos; se uso el {elegido["_type"]}. '
@@ -2611,7 +2611,7 @@ def crear_elemento(doc, t, nombre=None, dentro_de=None, campo=None, props=None):
     for base, motivo in NO_SUELTOS:
         if es_subtipo(t, base):
             raise MdjError(f'{t} {motivo}')
-    padre = doc.find(dentro_de) if dentro_de else M.modelo_raiz(doc)
+    padre = doc.find(dentro_de, sin_diagramas=True) if dentro_de else M.modelo_raiz(doc)
     if campo:
         at = atributo(padre['_type'], campo)
     else:
@@ -2837,3 +2837,118 @@ def validar_metamodelo(doc):
                     if not o or not o.get('_type', '').endswith('View'):
                         avisos.append(f'{dg.get("name")}: la linea {v["_id"]} ({t}) no tiene {k} valido')
     return avisos
+
+
+OPERADORES = ('loop', 'opt', 'alt', 'break', 'par', 'critical', 'neg', 'assert', 'strict', 'seq', 'ignore', 'consider')
+
+
+def dibujar_fragmento(doc, dg, operador, nombre, izq, arriba, der, abajo, operandos):
+    """Dibuja un fragmento combinado con la caja (izq, arriba)-(der, abajo) y un operando por (guarda, y0, y1).
+    Lo crea con el simbolo de la paleta (Combined Fragment); el modelo queda en la interaccion, sin anidar, como lo
+    guarda StarUML (lo que va dentro de que se ve en el dibujo)."""
+    if operador not in OPERADORES:
+        raise MdjError(f'Operador "{operador}" no valido: {", ".join(OPERADORES)}')
+    r = dibujar(doc, dg['_id'], 'Combined Fragment', nombre or None, izq, arriba, der - izq, abajo - arriba)
+    doc.reindex()
+    fv, fr = doc.ids[r['vista']], doc.ids[r['elemento']]
+    fr['interactionOperator'] = operador
+    if not nombre:
+        fr.pop('name', None)
+    for s in fv.get('subViews') or []:
+        if s.get('_id') == (fv.get('frameTypeLabel') or {}).get('$ref'):
+            s['text'] = operador
+        if s.get('_id') == (fv.get('nameLabel') or {}).get('$ref'):
+            s['text'] = nombre or ''
+    fv.update({'left': izq, 'top': arriba, 'width': der - izq, 'height': abajo - arriba})
+    comp = doc.ids[fv['operandCompartment']['$ref']]
+    ops = [o for o in fr.get('operands') or [] if isinstance(o, dict)]
+    while len(ops) < len(operandos):
+        ops.append({'_type': 'UMLInteractionOperand', '_id': doc.new_id(), '_parent': M.ref(fr['_id']),
+                    'name': f'Operand{len(ops) + 1}'})
+    ops = ops[:len(operandos)]
+    fr['operands'] = ops
+    vistas = []
+    for o, (g, y0, y1) in zip(ops, operandos):
+        if g:
+            o['guard'] = g
+        else:
+            o.pop('guard', None)
+        ov = {'_type': 'UMLInteractionOperandView', '_id': doc.new_id(), '_parent': M.ref(comp['_id']),
+              'model': M.ref(o['_id']), 'font': 'Arial;13;0', 'parentStyle': True,
+              'left': izq, 'top': y0, 'width': der - izq, 'height': y1 - y0}
+        if g:  # como la guarda StarUML: 20 a la derecha del borde y 15 abajo de la linea del operando
+            texto = f'[{g}]'
+            lab = {'_type': 'LabelView', '_id': doc.new_id(), '_parent': M.ref(ov['_id']), 'font': 'Arial;13;0',
+                   'parentStyle': True, 'left': izq + 20, 'top': y0 + 15, 'width': round(M.ancho13(texto), 2),
+                   'height': 13, 'text': texto}
+            ov['subViews'] = [lab]
+            ov['guardLabel'] = M.ref(lab['_id'])
+        vistas.append(ov)
+    comp.update({'subViews': vistas, 'left': izq, 'top': operandos[0][1], 'width': der - izq,
+                 'height': operandos[-1][2] - operandos[0][1]})
+    doc.reindex()
+    return {'fragmento': fr['_id'], 'vista': fv['_id'], 'operandos': [o['_id'] for o in ops],
+            'avisos': r.get('avisos', [])}
+
+
+def fragmento(doc, diagrama, operador, desde, hasta, nombre='', guardas=(), operandos=None):
+    """Fragmento combinado (loop, opt, alt...) en un diagrama de secuencia ya dibujado que encierra los mensajes
+    desde..hasta (numeros, en el orden de la interaccion). operandos: [{'guarda', 'desde'}] reparte los mensajes
+    entre operandos (el primero empieza en desde); sin ellos, un operando por guarda y el primero encierra los
+    mensajes (los demas van debajo). El ancho es el de los mensajes que encierra; si encierra otro fragmento, lo
+    rodea. No mueve los mensajes: para dejar el espacio de la cabecera usa fragmentos en mdj_secuencia_generar."""
+    dg = doc.diagram(diagrama)
+    if dg.get('_type') != 'UMLSequenceDiagram':
+        raise MdjError(f'{dg.get("name")} no es un diagrama de secuencia')
+    if operador not in OPERADORES:
+        raise MdjError(f'Operador "{operador}" no valido: {", ".join(OPERADORES)}')
+    it = M.interaction_of(doc, dg)
+    msgs = it.get('messages') or []
+    if not (isinstance(desde, int) and isinstance(hasta, int) and 1 <= desde <= hasta <= len(msgs)):
+        raise MdjError(f'desde y hasta van de 1 a {len(msgs)} (los mensajes de {dg.get("name")}), con desde <= hasta')
+    ys, ext, fragmentos = {}, {}, []
+    for v in dg.get('ownedViews') or []:
+        if v.get('_type') == 'UMLSeqMessageView' and isinstance(v.get('model'), dict) and v.get('points'):
+            pts = [tuple(float(c) for c in p.split(':')) for p in v['points'].split(';') if ':' in p]
+            if pts:
+                xs = [x for x, _ in pts]
+                for w in v.get('subViews') or []:
+                    if w.get('_id') == (v.get('nameLabel') or {}).get('$ref') and isinstance(w.get('width'), (int, float)):
+                        xs += [w.get('left', xs[0]), w.get('left', xs[0]) + w['width']]
+                ys[v['model']['$ref']] = pts[0][1]
+                ext[v['model']['$ref']] = (min(xs) - 7, max(xs) + 7)
+        if v.get('_type') == 'UMLCombinedFragmentView' and all(isinstance(v.get(k), (int, float)) for k in ('left', 'top', 'width', 'height')):
+            fragmentos.append(v)
+    sel = [m['_id'] for m in msgs[desde - 1:hasta]]
+    if any(i not in ys for i in sel):
+        raise MdjError('Algun mensaje de ese rango no esta dibujado en el diagrama')
+    orden = [ys[m['_id']] if m['_id'] in ys else None for m in msgs]
+    if operandos:
+        partes = []
+        for k, o in enumerate(operandos):
+            d = o.get('desde', desde) if isinstance(o, dict) else None
+            if not isinstance(d, (int, float)) or not float(d).is_integer():
+                raise MdjError('Cada operando despues del primero dice desde que mensaje empieza')
+            partes.append(((o.get('guarda') or '') if isinstance(o, dict) else '', int(d)))
+        if partes[0][1] != desde or any(not partes[k - 1][1] < partes[k][1] <= hasta for k in range(1, len(partes))):
+            raise MdjError(f'El primer operando empieza en {desde} y cada otro despues del anterior, sin pasar de {hasta}')
+    else:
+        partes = [(g if isinstance(g, str) else '', desde) for g in (guardas or [''])]
+    arriba, abajo = min(ys[i] for i in sel) - 30, max(ys[i] for i in sel) + 20
+    izq = min(ext[i][0] for i in sel) - 20
+    der = max(ext[i][1] for i in sel) + 20
+    for v in fragmentos:  # uno que queda dentro de la franja: se rodea
+        if arriba - 20 <= v['top'] and v['top'] + v['height'] <= abajo + 20 and v['left'] < der and v['left'] + v['width'] > izq:
+            izq, der = min(izq, v['left'] - 12), max(der, v['left'] + v['width'] + 12)
+            arriba, abajo = min(arriba, v['top'] - 25), max(abajo, v['top'] + v['height'] + 12)
+    der = max([der] + [izq + M.ancho13(f'[{g}]') + 60 for g, _ in partes])
+    if operandos:
+        cortes = [arriba] + [(orden[d - 2] + orden[d - 1]) / 2 - 6 for _, d in partes[1:]] + [abajo]
+        franjas = [(g, round(cortes[k]), round(cortes[k + 1])) for k, (g, _) in enumerate(partes)]
+        fondo = abajo
+    else:
+        franjas = [(g, arriba, abajo) if k == 0 else (g, abajo + 40 * (k - 1), abajo + 40 * k) for k, (g, _) in enumerate(partes)]
+        fondo = franjas[-1][2]
+    r = dibujar_fragmento(doc, dg, operador, nombre, round(izq), round(arriba - 20), round(der), round(fondo), franjas)
+    r['mensajes'] = [desde, hasta]
+    return r

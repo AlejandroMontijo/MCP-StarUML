@@ -23,6 +23,8 @@ def entorno_aislado(tmp_path, monkeypatch, request):
     # sin modo en vivo: si quien corre la suite tiene StarUML abierto, sus pruebas no deben hablarle ni pedirle acceso
     # (test_vivo.py lo enciende contra un StarUML simulado)
     monkeypatch.setenv('STARUML_MCP_API', '0')
+    monkeypatch.setenv('STARUML_MCP_VIVO_ESTADO', str(tmp_path / 'vivo_estado.json'))
+    monkeypatch.setattr(V, '_cargado', {})
     V.olvidar_token()
     if 'deteccion_real' not in request.keywords:
         monkeypatch.setattr(M, 'staruml_gui_abierto', lambda: False)

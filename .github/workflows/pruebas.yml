@@ -1,8 +1,17 @@
 name: pruebas
 
+# push solo a main: en una rama con PR, push y pull_request corrian la suite dos veces por commit y los trabajos de
+# macOS (cupo limitado de GitHub) se quedaban sin runner y se cancelaban a los 15 min
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# un commit nuevo cancela la corrida anterior de la misma rama o PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   pytest:
@@ -12,8 +21,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ['3.9', '3.12']
         # ubuntu-latest ya es Ubuntu 26.04 y actions/setup-python no tiene Python 3.9 para ella: 3.9 va en 24.04
+        # macOS solo con 3.12: GitHub tiene pocas maquinas macOS arm64 y un trabajo que no consigue una en 15 min se
+        # cancela; 3.9 ya se prueba en Linux y Windows
         exclude:
           - os: ubuntu-latest
+            python: '3.9'
+          - os: macos-latest
             python: '3.9'
         include:
           - os: ubuntu-24.04

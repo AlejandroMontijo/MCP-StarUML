@@ -22,7 +22,7 @@ Desde el 2026-10-11 el código vive en el paquete `staruml_mcp/` y la documentac
 MCP StarUML/
 ├── server.py              # Punto de entrada: python3 server.py (o python3 -m staruml_mcp)
 ├── staruml_mcp/
-│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 44 herramientas (@tool + esquema + anotaciones)
+│   ├── servidor.py        # Protocolo JSON-RPC y registro de las 48 herramientas (@tool + esquema + anotaciones)
 │   ├── mdj.py             # Lectura, manipulación JSON, validación (reglas_oose) y guardado seguro del .mdj
 │   ├── uml.py             # Motor genérico: los 28 tipos de diagrama y sus símbolos desde plantillas y metamodelo
 │   ├── robustez.py        # Diagrama de análisis (robustez) con la disposición del curso (mdj_robustez_generar)
@@ -37,7 +37,7 @@ MCP StarUML/
 │   └── catalogo.md        # Catálogo de diagramas y símbolos con secciones de UML 2.5.1 (generado)
 ├── herramientas/          # Scripts que regeneran datos/ y docs/catalogo.md, y la extensión de StarUML que dibuja la referencia
 ├── tests/                 # Pruebas pytest con modelos .mdj sintéticos (apoyo.py arma los modelos; conftest.py los aísla)
-├── .github/workflows/     # CI: ruff y pytest en macOS, Linux y Windows con Python 3.9 y 3.12 en cada push y PR
+├── .github/workflows/     # CI: ruff y pytest en macOS (3.12), Linux y Windows (3.9 y 3.12) en cada PR y push a main
 ├── README.md              # Uso: instalación, herramientas, seguridad, variables de entorno
 ├── CLAUDE.md              # Este archivo
 └── .gitignore             # Ignora scratch/, pruebas/, respaldos/, salidas/, referencias/ y .pytest_cache/
@@ -48,7 +48,7 @@ Imports entre módulos: relativos dentro del paquete (`from . import mdj as M`);
 
 > **Pruebas y CI:** `tests/` se versiona (se quitó y se restauró el 2026-10-11). La integración continua
 > (`.github/workflows/pruebas.yml`, restaurada el 2026-10-18) corre `ruff check --select F,E9 .` y la suite en macOS,
-> Linux y Windows con Python 3.9 y 3.12 en cada push y PR (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
+> Linux y Windows con Python 3.9 y 3.12 en cada PR y push a main (en Linux, 3.9 corre en Ubuntu 24.04: desde el 2026-12-04
 > `ubuntu-latest` es 26.04 y `actions/setup-python` no tiene 3.9 para ella); igual conviene correr las pruebas en local
 > antes de cada PR.
 > Las que necesitan StarUML se omiten en el CI. `pruebas/`, `respaldos/` y `salidas/` son carpetas locales e ignoradas. Las pruebas que usan un modelo real se omiten si no hay `pruebas/*.mdj` ni `STARUML_MCP_MODELO_REAL`.
@@ -375,6 +375,92 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
 - Lo cubren `tests/test_flujos.py`, `tests/test_revision_modelo.py` y `tests/test_fase_de_diseno.py` (fallan sin
   estos cambios);
   `test_modelo_de_ejemplo_sin_problemas_y_no_escribe` ya no espera el aviso de navegación del control a la pantalla.
+
+## 3n. Pruebas de todo el MCP (2026-12-14)
+
+- Escenario nuevo (rentar películas: dos actores, un loop, cuatro alternos y carpetas de Análisis y Diseño) por las
+  herramientas: sin falsos positivos y las seis reglas del curso se marcan (opt en el básico, alt/else en un alterno,
+  alterno desde el paso 1, pantalla sin abrir, paquete repetido, carpeta del caso de uso que falta en Diseño).
+- Las carpetas de análisis y de diseño de un caso de uso se llaman igual, y `dentro_de`/`paquete` por nombre daban
+  "es ambiguo" con solo ids y un `Tipo:Nombre` que no sirve (los dos son UMLPackage). `Doc.find` y `Doc.diagram`
+  aceptan la ruta con sus carpetas (`Diseño/CU-01`, también con espacios alrededor de `/`; `_por_ruta`, solo si el
+  nombre tal cual no existe) y el error de ambiguo dice dónde está cada uno y propone la ruta (`opciones`, `ruta_corta`).
+- Un alterno que empieza con un paso que no está en el básico (el usuario cancela) en una pantalla que el básico abre
+  pedía "si es la pantalla de entrada, pon una nota... si no, falta el mensaje del control": ahora dice qué mensaje del
+  básico la abre y pide la nota del paso de donde sale.
+- `tipo_de_flujo` normaliza a NFC: "básico" con el acento aparte (macOS) no se reconocía como flujo básico.
+- Lo cubre `tests/test_rutas_y_alternos.py` (fallan sin estos cambios).
+- Prueba con StarUML real en la Mac del dueño (14 dic, con su CU-02 como modelo real: 551 pasan) y reconstrucción
+  del CU-02 solo con el MCP. Lo que impedía armar un modelo desde cero:
+  - `mdj_proyecto_crear` (nuevo): proyecto como File > New, con el perfil estándar (`staruml_mcp/proyecto.py`: los 36
+    estereotipos, metaclases y extensiones de `UMLStandardProfile.mfj` de StarUML 7/8, ids nuevos en cada proyecto,
+    diagramas de perfil sin vistas). `Doc.stereotype_id` agrega el perfil si falta y se pide boundary/control/entity
+    (antes: "No hay estereotipo boundary en el perfil").
+  - `mdj_operaciones` (nuevo) y miembros escritos como en UML (`leer_miembro`): `-idUnidad: Long`,
+    `+getInstance(): EquipoBO {static}`. Antes "idLibro: Long" quedaba como nombre con tipo vacío. Un tipo que es una
+    sola clase/interfaz/enumeración del modelo queda como referencia (`tipo_de_texto`).
+  - `mdj_fragmento` (nuevo): `mdj_dibujar` creaba el Combined Fragment con `seq` y no había forma de cambiarlo.
+- Secuencias de diseño: los argumentos de quien empieza la secuencia (nadie lo llamó: le llegan de la vista) no se
+  revisan, y la variable de un loop sale de su guarda (`coherencia`, revisión 4).
+- `staruml_cli` busca `StarUML*.app` (la 8.1 instalada junto a la 7 queda como "StarUML 2.app").
+- Imagen en vivo: StarUML 8.1 la da sin fondo y con los colores de su tema; en el oscuro, sobre blanco solo se veían
+  notas y multiplicidades. `reducir_png` la pone sobre el fondo del tema (`tema_oscuro`: `AppleInterfaceStyle`, o
+  `STARUML_MCP_TEMA`).
+- Tras `loadFromJson` StarUML queda sin archivo; otro proceso del MCP decía "otro archivo (sin guardar)". El recuerdo
+  de lo cargado se guarda también en `STARUML_MCP_VIVO_ESTADO` y el error, cuando no hay recuerdo, explica el caso.
+- No se quita la marca UNREGISTERED de los PNG de la 7 sin licencia: es la licencia de StarUML.
+- Lo cubren `tests/test_desde_cero.py`, y nuevas pruebas en `test_staruml8.py` y `test_vivo.py`.
+- Segunda vuelta de la reconstrucción del CU-02 (lo que el MCP no podía dejar igual al original):
+  - Nombres que se confundían: el modelo y su diagrama del mismo nombre en `dentro_de`, una clase y su constructor en
+    una ruta, `Tipo:Nombre` en diagramas. `set_operaciones` escribe `: void` como lo guarda StarUML.
+  - `mdj_diff` empareja por lugar en el árbol (campo, tipo y nombre, orden) dos archivos hechos por separado: los ids
+    nunca coinciden (`emparejar`).
+  - `generar_secuencia`: liga cada mensaje (no respuesta) a la operación de su destino o de sus superiores con ese
+    nombre y número de argumentos (`signature`, `arguments`, `showType: false` en la vista; `ligar_mensaje`). Las
+    lifelines de diseño van sin ícono, como las deja StarUML (sin `stereotypeDisplay`, nombre en 47, compartimento de
+    40, línea desde 81); las de análisis y los actores con ícono como antes.
+  - `fragmentos` en `mdj_secuencia_generar` (`_normalizar_fragmentos`): operandos con su primer mensaje, anidados (el
+    modelo queda plano en `interaction.fragments`, como StarUML), espacio para cabecera (50), separador (34) y cierre
+    (24); en cada operando se cierra lo abierto en el anterior y vuelve la pila de activaciones de la entrada, así la
+    activación de quien llama cruza las ramas y `mdj_secuencia_revisar` no marca replies. El ancho es el de los
+    mensajes que encierra más 14 por nivel de anidamiento. `uml.dibujar_fragmento` los dibuja; `mdj_fragmento` acepta
+    `operandos` (sin mover mensajes). `notas` reserva un hueco antes o después de un mensaje, arriba de las cabeceras.
+  - `mdj_diagrama_crear` de secuencia en un subsistema o clase pone la interacción directo en él (antes creaba una
+    colaboración), y en una colaboración agrega otra interacción que comparte sus roles.
+  - `mdj_operaciones` con `throws A, B` (`raisedExceptions`); `mdj_vista_opciones` (nueva: suppressAttributes,
+    suppressOperations, showOperationSignature, stereotypeDisplay y containerView solo en el dibujo);
+    `mdj_asociacion_crear` acepta casos de uso y nombre.
+  - Lo cubren `tests/test_secuencias_completas.py`, y nuevas pruebas en `test_desde_cero.py` y `test_robustez.py`.
+- Tercera vuelta (la segunda reconstrucción ya deja el modelo y las 11 secuencias iguales al original; lo que quedaba
+  era del dibujo):
+  - `vista_nueva` copiaba con la plantilla su `containerView`: vistas metidas en un paquete de otro diagrama (las 6 de
+    Vistas del CU-02 original traen ese defecto, hecho por este mismo error). Ahora la copia no lo lleva.
+  - Alto de cajas sin ícono (`alto_vista`): nombre 25, más 15 si muestra el estereotipo arriba (label con estereotipo
+    o interfaz), más sus compartimentos. Antes se usaba la fórmula de íconos y quedaban 25-40 px de más.
+  - Fragmentos: si la lifeline de la izquierda solo llama y recibe respuestas dentro, el fragmento empieza a la
+    derecha de su activación (+12 por nivel) y se separan las lifelines para que la etiqueta no cruce el borde; antes
+    las guardas quedaban sobre la línea de vida o la activación. La guarda queda a 36 px del mensaje (cabecera 56,
+    separador 40): se encimaba con la etiqueta.
+  - Notas de `notas`: 13 px por renglón y 24 de margen (StarUML 8 dibuja Arial 11 más grande y el texto se salía) y
+    se corren a la derecha de las activaciones que taparían.
+  - `throws` acepta ruta o `Tipo:Nombre`; un mensaje sin argumentos no guarda `arguments`; `mdj_robustez_generar`
+    con `mostrar_operaciones` mide y acomoda con los métodos.
+  - Pendiente: `mdj_vista_agregar` no respeta el primer tramo de una línea (90 en el CU-02); los tipos escritos que
+    son una clase del modelo quedan como referencia (el original los guarda como texto: a propósito).
+- Cuarta vuelta, medidas tomadas del CU-02 real exportado con StarUML 8.1:
+  - Fragmento: el compartimento empieza 23 abajo del borde y la guarda va en (left + 20, top + 15); ahora se guarda
+    como `guardLabel` del operando. Al primer mensaje de un operando se deja 50 si su etiqueta va arriba (hacia la
+    derecha) y 32 si va abajo; la guarda del loop de cu_2_FB se encimaba con la etiqueta del 19.
+  - La lifeline de la izquierda que solo llama y recibe respuestas se busca entre origen y destino
+    (`_izquierda_que_solo_llama`): en guardarTrabajo el control solo recibe respuestas dentro del alt y no se veía. El
+    fragmento empieza en su centro + 10, como en StarUML.
+  - Notas: dentro de un fragmento quedan dentro de su borde; las anchas buscan el lugar que cruce menos lineas de vida
+    sin tapar activaciones (`_x_nota`).
+  - Altos: `rehacer_atributos_vista` usaba la fórmula de íconos (DTO +40); una interfaz con ícono mide 24 + 25.
+- CI: los trabajos de macOS se cancelaban a los 15 min sin runner ("not acquired by Runner", cupo de macOS arm64 de
+  GitHub), sobre todo porque cada commit de una rama con PR corría dos veces (push y pull_request). Ahora push solo
+  corre en main, cada PR una vez, y un commit nuevo cancela la corrida anterior (`concurrency`). macOS corre solo con
+  Python 3.12 (3.9 se prueba en Linux y Windows): un solo trabajo de macOS por commit.
 
 ## 4. Convenciones y Reglas Inquebrantables
 

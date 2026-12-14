@@ -84,8 +84,9 @@ def _buscar_ejecutable(variable, rutas, nombres):
 
 
 # donde se busca la app en macOS: instalada, y en un .dmg montado (StarUML 8 se puede usar sin instalar)
-_STARUML_MAC = ('~/Applications/StarUML.app/Contents/MacOS/StarUML', '/Applications/StarUML.app/Contents/MacOS/StarUML')
-_STARUML_DMG = '/Volumes/*/StarUML.app/Contents/MacOS/StarUML'
+# (patrones: macOS nombra "StarUML 2.app" a una segunda copia instalada junto a otra version)
+_STARUML_MAC = ('~/Applications/StarUML*.app/Contents/MacOS/StarUML', '/Applications/StarUML*.app/Contents/MacOS/StarUML')
+_STARUML_DMG = '/Volumes/*/StarUML*.app/Contents/MacOS/StarUML'
 
 
 def version_staruml(cli=None):
@@ -112,7 +113,7 @@ def staruml_cli():
     /Applications) y la de un .dmg montado (/Volumes/StarUML 8.1.0/StarUML.app) y, si hay varias, gana la version mas
     nueva (a la par, la del orden de busqueda); luego Linux, Windows y el PATH."""
     if not os.environ.get('STARUML_MCP_STARUML_BIN'):
-        mac = [os.path.expanduser(p) for p in _STARUML_MAC] + sorted(glob.glob(_STARUML_DMG))
+        mac = [x for p in _STARUML_MAC for x in sorted(glob.glob(os.path.expanduser(p)))] + sorted(glob.glob(_STARUML_DMG))
         hay = [p for p in mac if os.path.exists(p)]
         if hay:
             return max(hay, key=_clave_version)
@@ -247,7 +248,7 @@ class Doc:
         return (o.get('name') or o.get('_type')) if o else '?'
 
     # --- busqueda ---
-    def find(self, spec, types=None):
+    def find(self, spec, types=None, sin_diagramas=False):
         """Busca un elemento por id o por nombre. 'Tipo:Nombre' limita el tipo (p. ej. UMLClass:Cliente); types limita
         los tipos aceptados, tambien cuando se da un id."""
         if isinstance(spec, dict):
@@ -261,24 +262,65 @@ class Doc:
         if isinstance(spec, str) and ':' in spec and (spec.split(':', 1)[0].startswith('UML')
                                                       or spec.split(':', 1)[0] in tipos_staruml()):
             tipo, spec = spec.split(':', 1)
-        cands = [o for o in self.ids.values() if o and o.get('name') == spec
-                 and (tipo is None or o['_type'] == tipo) and (types is None or o['_type'] in types)
-                 and not o['_type'].endswith('View')]
+        def acepta(o):
+            return (tipo is None or o['_type'] == tipo) and (types is None or o['_type'] in types) \
+                and not o['_type'].endswith('View') and not (sin_diagramas and 'Diagram' in o['_type'])
+        cands = [o for o in self.ids.values() if o and o.get('name') == spec and acepta(o)]
+        if not cands:
+            cands = self._por_ruta(spec, acepta)
         if not cands:
             raise MdjError(f'No encontre "{spec}"' + (f' de tipo {tipo or types}' if (tipo or types) else ''))
         if len(cands) > 1:
-            opts = ', '.join(f"{c['_type']}:{c['_id']}" for c in cands[:6])
-            raise MdjError(f'"{spec}" es ambiguo ({opts}). Usa el id o Tipo:Nombre.')
+            raise MdjError(f'"{spec}" es ambiguo ({self.opciones(cands)}). Usa el id, Tipo:Nombre o la ruta con '
+                           f'sus carpetas ({self.ruta_corta(cands[0])}).')
         return cands[0]
+
+    def _por_ruta(self, spec, acepta):
+        """Los elementos que acepta cuya ruta termina en spec ('Diseño/CU-01' o 'Diseño / CU-01'): las carpetas de
+        analisis y de diseno de un caso de uso se llaman igual."""
+        partes = [x.strip() for x in spec.split('/')] if isinstance(spec, str) and '/' in spec else []
+        if len(partes) < 2 or not all(partes):
+            return []
+        seguidos, saltando = [], []
+        for o in self.ids.values():
+            if not o or o.get('name') != partes[-1] or not acepta(o):
+                continue
+            i, k, contiguo = self.parent.get(o['_id']), len(partes) - 2, True
+            while k >= 0 and i:
+                if (self.ids.get(i) or {}).get('name') == partes[k]:
+                    k -= 1
+                else:
+                    contiguo = False
+                i = self.parent.get(i)
+            if k < 0:
+                (seguidos if contiguo else saltando).append(o)
+        # 'BO/EquipoBO' es la clase dentro de BO, no su constructor EquipoBO (dentro de la clase, que esta en BO)
+        return seguidos or saltando
+
+    def ruta_corta(self, o):
+        """'Diseño/CU-01': el elemento con su contenedor, como lo acepta find."""
+        dueno = self.ids.get(self.parent.get(o['_id'])) or {}
+        return f"{dueno.get('name')}/{o.get('name')}" if dueno.get('name') and dueno.get('_type') != 'Project' \
+            else o.get('name')
+
+    def opciones(self, cands):
+        return ', '.join(f"{c['_type']}:{c['_id']} en {ruta_de(self, self.parent.get(c['_id']))}" for c in cands[:6])
 
     def diagram(self, spec):
         if spec in self.ids and self.ids[spec] and 'Diagram' in self.ids[spec]['_type']:
             return self.ids[spec]
-        cands = [o for o in self.ids.values() if o and 'Diagram' in o.get('_type', '') and o.get('name') == spec]
+        tipo = None
+        if isinstance(spec, str) and re.match(r'^[A-Za-z]*Diagram:', spec):
+            tipo, spec = spec.split(':', 1)
+        cands = [o for o in self.ids.values() if o and 'Diagram' in o.get('_type', '') and o.get('name') == spec
+                 and (tipo is None or o['_type'] == tipo)]
+        if not cands:
+            cands = self._por_ruta(spec, lambda o: 'Diagram' in o.get('_type', '') and (tipo is None or o['_type'] == tipo))
         if not cands:
             raise MdjError(f'No encontre el diagrama "{spec}"')
         if len(cands) > 1:
-            raise MdjError(f'Hay {len(cands)} diagramas "{spec}": ' + ', '.join(c['_id'] for c in cands) + '. Usa el id.')
+            raise MdjError(f'Hay {len(cands)} diagramas "{spec}": ' + self.opciones(cands) +
+                           f'. Usa el id o la ruta con sus carpetas ({self.ruta_corta(cands[0])}).')
         return cands[0]
 
     def diagrams(self):
@@ -306,9 +348,18 @@ class Doc:
 
     # --- estereotipos ---
     def stereotype_id(self, name):
-        for o in self.ids.values():
-            if o and o.get('_type') == 'UMLStereotype' and o.get('name') == name:
-                return o['_id']
+        """Id del estereotipo. Si es de robustez y el proyecto no tiene el perfil estandar, se lo agrega como StarUML
+        (self.perfil_agregado queda en True)."""
+        for _ in range(2):
+            for o in self.ids.values():
+                if o and o.get('_type') == 'UMLStereotype' and o.get('name') == name:
+                    return o['_id']
+            if name not in ('boundary', 'control', 'entity'):
+                break
+            from . import proyecto
+            if not proyecto.asegurar_perfil(self):
+                break
+            self.perfil_agregado = True
         raise MdjError(f'No hay estereotipo "{name}" en el perfil del archivo')
 
     def kind(self, el):
@@ -346,6 +397,11 @@ class Doc:
                 recargar = True
                 descartar = bool(e.get('modificado'))
             elif not force:
+                if e and e.get('otro_archivo') and not e.get('archivo'):
+                    raise MdjError('StarUML esta abierto con un modelo sin archivo asociado (uno nuevo sin guardar, o '
+                                   'uno que cargo el MCP y del que ya no queda registro) y no se puede saber si es este. '
+                                   'En StarUML usa File > Save As sobre este .mdj (o cierralo sin guardar y abre este '
+                                   'archivo), o usa forzar=true si sabes que no hay nada que perder en StarUML.')
                 if e and e.get('otro_archivo'):
                     raise MdjError(f'StarUML esta abierto con otro archivo ({e.get("archivo") or "sin guardar"}). Abre en '
                                    'StarUML este .mdj (el MCP lo escribe y StarUML lo recarga solo), cierralo, o usa '
@@ -1407,37 +1463,109 @@ def reglas_comportamiento(doc):
     return {'problemas': prob, 'avisos': avisos}
 
 
+def emparejar(doc_a, doc_b):
+    """{id en b: id en a} de los elementos que son el mismo. Por id si existe en los dos; si no (dos archivos hechos
+    por separado, p. ej. un modelo rehecho con el MCP), por su lugar en el arbol: mismo campo del contenedor ya
+    emparejado, mismo tipo y nombre, y entre iguales, en orden."""
+    par = {}
+
+    def es_ref(v):
+        return isinstance(v, dict) and set(v) == {'$ref'}
+
+    def walk(a, b):
+        if isinstance(a, dict) and isinstance(b, dict):
+            if isinstance(a.get('_id'), str) and isinstance(b.get('_id'), str):
+                par[b['_id']] = a['_id']
+            for k, vb in b.items():
+                va = a.get(k)
+                if k == '_parent' or es_ref(vb) or va is None:
+                    continue
+                if isinstance(vb, list) and isinstance(va, list):
+                    usados = set()
+                    for x in vb:
+                        if not isinstance(x, dict):
+                            continue
+                        clave = (x.get('_type'), x.get('name'))
+                        y = next((y for j, y in enumerate(va) if j not in usados and isinstance(y, dict)
+                                  and y.get('_id') == x.get('_id')), None) or \
+                            next((y for j, y in enumerate(va) if j not in usados and isinstance(y, dict)
+                                  and (y.get('_type'), y.get('name')) == clave), None)
+                        if y is not None:
+                            usados.add(next(j for j, z in enumerate(va) if z is y))
+                            walk(y, x)
+                elif isinstance(vb, dict) and isinstance(va, dict):
+                    walk(va, vb)
+    walk(doc_a.d, doc_b.d)
+    return par
+
+
+_CAMPOS_DIFF = ('name', 'documentation', 'multiplicity', 'navigable', 'aggregation', 'stereotype', 'messageSort', 'type',
+                'visibility', 'isStatic', 'isAbstract', 'isReadOnly', 'direction', 'defaultValue', 'signature',
+                'arguments', 'assignmentTarget', 'interactionOperator', 'guard', 'reference', 'source', 'target',
+                'raisedExceptions', 'represent')
+
+
 def diff(doc_a, doc_b):
+    """Diferencias de modelo de a a b. Los elementos se emparejan por id o, en dos archivos hechos por separado, por
+    su lugar en el arbol (emparejar): asi tambien se comparan un modelo y su reconstruccion."""
     A, B = doc_a.ids, doc_b.ids
+    par = emparejar(doc_a, doc_b)
+    de_a = {v: k for k, v in par.items()}
     isview = lambda t: t.endswith('View') or t in ('EdgeLabelView', 'LabelView')
-    gone = [i for i, o in A.items() if o and i not in B and not isview(o['_type'])]
-    new = [i for i, o in B.items() if o and i not in A and not isview(o['_type'])]
+    gone = [i for i, o in A.items() if o and i not in de_a and not isview(o['_type'])]
+    new = [i for i, o in B.items() if o and i not in par and not isview(o['_type'])]
     cuenta = lambda ids, lst: {t: sum(1 for i in lst if ids[i]['_type'] == t) for t in {ids[i]['_type'] for i in lst}}
-    out = {'quitados': cuenta(A, gone), 'agregados': cuenta(B, new), 'detalle_quitados': [], 'detalle_agregados': [], 'cambios': [], 'diagramas': []}
+    out = {'emparejados_por_lugar': sum(1 for b, a in par.items() if a != b and not isview(B[b]['_type'])),
+           'quitados': cuenta(A, gone), 'agregados': cuenta(B, new), 'detalle_quitados': [], 'detalle_agregados': [],
+           'cambios': [], 'diagramas': []}
     for lst, ids, doc, key in ((gone, A, doc_a, 'detalle_quitados'), (new, B, doc_b, 'detalle_agregados')):
         for i in lst:
             o = ids[i]; t = o['_type']
-            if t in ('UMLClass', 'UMLActor', 'UMLUseCase', 'UMLNote', 'UMLPackage') or 'Diagram' in t:
-                out[key].append(f"{t} {o.get('name', '')}")
+            if t in ('UMLClass', 'UMLActor', 'UMLUseCase', 'UMLNote', 'UMLPackage', 'UMLInterface', 'UMLModel',
+                     'UMLSubsystem', 'UMLOperation', 'UMLInteraction', 'UMLCollaboration') or 'Diagram' in t:
+                out[key].append(f"{t} {ruta_de(doc, i)}")
             elif t == 'UMLAssociation':
                 out[key].append(f"Asociacion {doc.name_of(o['end1']['reference']['$ref'])} -- {doc.name_of(o['end2']['reference']['$ref'])}")
-            elif t == 'UMLAttribute' and ids.get(doc.parent.get(i), {}) and ids[doc.parent[i]]['_type'] == 'UMLClass':
+            elif t == 'UMLAttribute' and ids.get(doc.parent.get(i), {}) and ids[doc.parent[i]]['_type'] in ('UMLClass', 'UMLInterface', 'UMLSubsystem'):
                 out[key].append(f"Atributo {doc.name_of(doc.parent[i])}.{o.get('name')}")
-    for i, a in A.items():
-        b = B.get(i)
-        if a and b and not isview(a['_type']):
-            for k in ('name', 'documentation', 'multiplicity', 'navigable', 'aggregation', 'stereotype', 'messageSort'):
-                if a.get(k) != b.get(k):
-                    out['cambios'].append(f"{a['_type']} {doc_a.name_of(i)}: {k} {str(a.get(k))[:60]!r} -> {str(b.get(k))[:60]!r}")
-            if a['_type'] == 'UMLAssociationEnd' and a.get('reference') != b.get('reference'):
-                out['cambios'].append(f"Extremo de asociacion {i}: {doc_a.name_of(a['reference']['$ref'])} -> {doc_b.name_of(b['reference']['$ref'])}")
-    for i, a in A.items():
+            elif t in ('UMLMessage', 'UMLDependency', 'UMLInterfaceRealization', 'UMLGeneralization'):
+                out[key].append(f"{t} {doc.name_of(_ref_de(o.get('source')))} -> {doc.name_of(_ref_de(o.get('target')))}"
+                                + (f": {o.get('name')}" if o.get('name') else ''))
+
+    def valor(v, doc, traducir):
+        """Para comparar: una referencia vale por el elemento al que apunta (en b, traducido a su par en a)."""
+        if isinstance(v, dict) and set(v) == {'$ref'}:
+            return ('ref', traducir(v['$ref']))
+        if isinstance(v, list):
+            return [valor(x, doc, traducir) for x in v]
+        return v
+
+    def legible(v, doc):
+        if isinstance(v, dict) and set(v) == {'$ref'}:
+            return '-> ' + doc.name_of(v['$ref'])
+        if isinstance(v, list):
+            return '[' + ', '.join(legible(x, doc) for x in v) + ']'
+        return repr(v)[:60]
+    for ib, ia in par.items():
+        a, b = A.get(ia), B.get(ib)
+        if not a or not b or isview(a['_type']):
+            continue
+        for k in _CAMPOS_DIFF:
+            if valor(a.get(k), doc_a, lambda r: r) != valor(b.get(k), doc_b, lambda r: par.get(r, ('solo en b', r))):
+                donde = ruta_de(doc_a, ia) if a.get('name') or a['_type'] not in ('UMLParameter', 'UMLAssociationEnd') \
+                    else f'{ruta_de(doc_a, doc_a.parent.get(ia))} ({a["_type"]})'
+                out['cambios'].append(f"{a['_type']} {donde}: {k} {legible(a.get(k), doc_a)} -> {legible(b.get(k), doc_b)}")
+    for ia, a in A.items():
         if a and 'Diagram' in a['_type']:
-            b = B.get(i)
+            b = B.get(de_a.get(ia))
             na, nb = len(a.get('ownedViews', [])), len(b.get('ownedViews', [])) if b else None
             if na != nb:
-                out['diagramas'].append(f"{a.get('name')}: {na} -> {nb} vistas")
+                out['diagramas'].append(f"{ruta_de(doc_a, ia)}: {na} -> {nb} vistas")
     return out
+
+
+def _ref_de(v):
+    return v.get('$ref') if isinstance(v, dict) else None
 
 
 # ---------------------------------------------------------------------------
@@ -1512,6 +1640,7 @@ def mover_vista(v, left=None, top=None, width=None, height=None):
         v['height'] = height
 
 
+ICONO_INTERFAZ = 24  # alto de la bola de una interfaz en notacion de icono
 ICONO, NOMBRE_ICONO = 40, 25  # notacion de iconos: alto del icono (boundary, control, entity) y del nombre debajo
 
 
@@ -1543,6 +1672,22 @@ def alto_minimo_vista(v, cls):
         (alto_compartimento(len(cls.get('operations', []))) if operaciones else 0)
 
 
+def alto_vista(doc, v, cls):
+    """Alto con que StarUML dibuja la vista de una clase en su notacion: con icono, alto_minimo_vista; sin icono, el
+    nombre (25, mas un renglon de 15 si muestra el estereotipo arriba: notacion label con estereotipo o interfaz) y
+    los compartimentos que muestra."""
+    if v.get('stereotypeDisplay') == 'icon':
+        if v.get('_type') == 'UMLInterfaceView':
+            return ICONO_INTERFAZ + NOMBRE_ICONO  # la bola y el nombre; StarUML no dibuja compartimentos
+        return alto_minimo_vista(v, cls)
+    atributos, operaciones = muestra_compartimentos(v)
+    estereotipo = v.get('stereotypeDisplay', 'label') == 'label' and (
+        bool(cls.get('stereotype')) or v.get('_type') == 'UMLInterfaceView')
+    return NOMBRE_ICONO + (15 if estereotipo else 0) + \
+        (alto_compartimento(len(cls.get('attributes', []))) if atributos else 0) + \
+        (alto_compartimento(len(cls.get('operations', []))) if operaciones else 0)
+
+
 def renglones_vista(doc, v, cls):
     """Textos de los atributos y las operaciones que muestra la vista de una clase (para medir su ancho)."""
     atributos, operaciones = muestra_compartimentos(v)
@@ -1571,7 +1716,7 @@ def rehacer_atributos_vista(doc, v, cls, conservar_alto=False):
                   'text': _texto_atributo(doc, a), 'horizontalAlignment': 0})
         subs.append(s)
     acv['subViews'] = subs
-    minimo = alto_minimo_vista(v, cls)
+    minimo = alto_vista(doc, v, cls)
     v['height'] = max(v['height'], minimo) if (conservar_alto or n == 0) else minimo
 
 
@@ -1603,10 +1748,159 @@ def rehacer_operaciones_vista(doc, v, cls):
     opc['subViews'] = subs
 
 
+NOTACIONES = ('icon', 'label', 'decoration', 'none')
+
+
+def opciones_vista(doc, v, mostrar_atributos=None, mostrar_operaciones=None, firma=None, notacion=None, dentro=None):
+    """Cambia como se ve una clase (o interfaz, actor...) en un diagrama, como el menu Format de StarUML: mostrar u
+    ocultar atributos y operaciones (suppressAttributes / suppressOperations), la firma de las operaciones
+    (showOperationSignature) y la notacion (stereotypeDisplay: icon, label, decoration, none). dentro es la vista
+    que la contiene en el dibujo (containerView), sin mover el elemento en el modelo. Rehace los compartimentos y,
+    si la caja tenia el alto justo, la ajusta. Devuelve lo que cambio."""
+    cls = doc.ids.get((v.get('model') or {}).get('$ref')) or {}
+    if notacion is not None and notacion not in NOTACIONES:
+        raise MdjError(f'notacion: {", ".join(NOTACIONES)}')
+    # si la caja tiene el alto justo (el de StarUML o el que le daba antes el MCP con la formula de iconos) se ajusta;
+    # si alguien la agrando, solo crece
+    justo = bool(cls) and isinstance(v.get('height'), (int, float)) and any(
+        abs(v['height'] - h) < 1 for h in (alto_vista(doc, v, cls), alto_minimo_vista(v, cls)))
+    alto_antes = v.get('height')
+    cambios = {}
+    for clave, valor in (('suppressAttributes', None if mostrar_atributos is None else not mostrar_atributos),
+                         ('suppressOperations', None if mostrar_operaciones is None else not mostrar_operaciones),
+                         ('showOperationSignature', firma), ('stereotypeDisplay', notacion)):
+        if valor is not None and v.get(clave) != valor:
+            v[clave] = valor
+            cambios[clave] = valor
+    atributos, operaciones = muestra_compartimentos(v)
+    for s in v.get('subViews', []):
+        if s.get('_type') == 'UMLAttributeCompartmentView':
+            if atributos:
+                s.pop('visible', None)
+            else:
+                s['visible'] = False
+    if any(k in cambios for k in ('suppressAttributes', 'suppressOperations', 'showOperationSignature')) and cls:
+        if atributos:
+            rehacer_atributos_vista(doc, v, cls, conservar_alto=True)
+        rehacer_operaciones_vista(doc, v, cls)
+    if cls and isinstance(alto_antes, (int, float)):
+        # rehacer los compartimentos pudo cambiarlo: se decide con el alto que tenia
+        minimo = alto_vista(doc, v, cls)
+        nuevo = minimo if justo else max(alto_antes, minimo)
+        if nuevo != alto_antes:
+            cambios['height'] = nuevo
+        v['height'] = nuevo
+    if dentro is not None:
+        viejo = doc.ids.get((v.get('containerView') or {}).get('$ref'))
+        if viejo:
+            viejo['containedViews'] = [r for r in viejo.get('containedViews') or [] if r.get('$ref') != v['_id']]
+            if not viejo['containedViews']:
+                viejo.pop('containedViews')
+        if dentro is False:
+            v.pop('containerView', None)
+        else:
+            v['containerView'] = ref(dentro['_id'])
+            cont = dentro.setdefault('containedViews', [])
+            if not any(r.get('$ref') == v['_id'] for r in cont):
+                cont.append(ref(v['_id']))
+        cambios['containerView'] = None if dentro is False else dentro['_id']
+    return cambios
+
+
 def _texto_atributo(doc, a):
     t = a.get('type')
     t = doc.name_of(t['$ref']) if isinstance(t, dict) and t.get('$ref') else (t if isinstance(t, str) else '')
-    return '+' + (a.get('name') or '') + (f': {t}' if t else '')
+    return VISIBILIDAD.get(a.get('visibility', 'public'), '+') + (a.get('name') or '') + (f': {t}' if t else '')
+
+
+_VIS = {v: k for k, v in {'public': '+', 'private': '-', 'protected': '#', 'package': '~'}.items()}
+_MIEMBRO = re.compile(r'^\s*(?P<vis>[-+#~])?\s*(?P<nombre>[^\s:(\[={}]+)\s*'
+                      r'(?:\((?P<params>[^)]*)\))?\s*(?::\s*(?P<tipo>[^\[={}]*?))?\s*'
+                      r'(?:\[(?P<mult>[^\]]*)\])?\s*(?:=\s*(?P<defecto>[^{}]*?))?\s*(?P<props>(?:\{[^}]*\}\s*)*)$')
+_PROPS = {'static': 'isStatic', 'readonly': 'isReadOnly', 'abstract': 'isAbstract', 'leaf': 'isLeaf',
+          'query': 'isQuery', 'derived': 'isDerived'}
+
+
+def leer_miembro(texto, operacion=False):
+    """Un atributo u operacion escrito como en UML: '-nombre: String [0..*] = "x" {static}' o
+    '+buscar(estado: String, ids: Long[*]): List<UnidadDTO> {query}'. Devuelve dict con nombre, visibilidad (o None),
+    tipo (o None si no se escribio), multiplicidad, defecto, propiedades ({isStatic: True...}) y, en una operacion,
+    params [(nombre, tipo, multiplicidad)]."""
+    if not operacion and isinstance(texto, str) and texto.strip() and not re.search(r'[:(\[={}]', texto) \
+            and texto.strip()[0] not in '+-#~':  # solo el nombre (puede llevar espacios): como antes
+        return {'nombre': texto, 'visibilidad': None, 'tipo': None, 'multiplicidad': None, 'defecto': None,
+                'propiedades': {}}
+    m = _MIEMBRO.match(texto if isinstance(texto, str) else '')
+    if not m or (m.group('params') is not None) != operacion:
+        que = 'operacion (nombre(param: Tipo): Retorno)' if operacion else 'atributo (nombre: Tipo)'
+        raise MdjError(f'No entiendo "{texto}" como {que}')
+    props = {}
+    for p in re.findall(r'\{([^}]*)\}', m.group('props') or ''):
+        for x in p.split(','):
+            clave = _PROPS.get(x.strip().replace(' ', '').lower())
+            if not clave:
+                raise MdjError(f'Propiedad desconocida {{{x.strip()}}} en "{texto}": se aceptan '
+                               + ', '.join('{' + k + '}' for k in _PROPS))
+            props[clave] = True
+    out = {'nombre': m.group('nombre'), 'visibilidad': _VIS.get(m.group('vis')) if m.group('vis') else None,
+           'tipo': (m.group('tipo') or '').strip() if m.group('tipo') is not None else None,
+           'multiplicidad': (m.group('mult') or '').strip() or None,
+           'defecto': (m.group('defecto') or '').strip() or None, 'propiedades': props}
+    if operacion:
+        params = []
+        for x in [x.strip() for x in _partir_params(m.group('params'))]:
+            if not x:
+                continue
+            pm = re.match(r'^(?:(in|out|inout)\s+)?([^\s:\[]+)\s*(?::\s*([^\[]+?))?\s*(?:\[([^\]]*)\])?$', x)
+            if not pm:
+                raise MdjError(f'No entiendo el parametro "{x}" de "{texto}" (nombre: Tipo)')
+            params.append({'nombre': pm.group(2), 'tipo': (pm.group(3) or '').strip(), 'multiplicidad': pm.group(4),
+                           'direccion': pm.group(1)})
+        out['params'] = params
+    return out
+
+
+def _partir_params(texto):
+    """Parte por comas fuera de <...>: 'a: Map<String, Long>, b: int' -> 2."""
+    partes, nivel, actual = [], 0, ''
+    for c in texto or '':
+        if c == ',' and nivel == 0:
+            partes.append(actual); actual = ''
+            continue
+        nivel += (c == '<') - (c == '>')
+        actual += c
+    return partes + [actual]
+
+
+def _aplicar_miembro(doc, el, info, tipo_completo=True):
+    """Pone en un atributo (o parametro) lo que dice info; lo que no se escribio queda como estaba."""
+    if info.get('visibilidad'):
+        if info['visibilidad'] == 'public':
+            el.pop('visibility', None)
+        else:
+            el['visibility'] = info['visibilidad']
+    if info.get('tipo') is not None:
+        el['type'] = tipo_de_texto(doc, info['tipo'])
+    for k, campo in (('multiplicidad', 'multiplicity'), ('defecto', 'defaultValue')):
+        if info.get(k):
+            el[campo] = info[k]
+    for k in _PROPS.values():
+        if info.get('propiedades', {}).get(k):
+            el[k] = True
+        elif tipo_completo:
+            el.pop(k, None)
+
+
+def tipo_de_texto(doc, t):
+    """Un tipo escrito: referencia a la clase, interfaz o enumeracion del modelo si hay exactamente una con ese
+    nombre (como lo deja StarUML al elegirla); si no, el texto."""
+    t = (t or '').strip()
+    if re.fullmatch(r'[A-Za-z_]\w*', t):
+        cands = [o for o in doc.ids.values() if o and o.get('name') == t
+                 and o.get('_type') in ('UMLClass', 'UMLInterface', 'UMLEnumeration', 'UMLDataType')]
+        if len(cands) == 1:
+            return ref(cands[0]['_id'])
+    return t
 
 
 VISIBILIDAD = {'public': '+', 'private': '-', 'protected': '#', 'package': '~'}
@@ -1627,14 +1921,20 @@ def _texto_operacion(doc, o, firma=True):
     return f'{texto}({args})' + (f': {ret}' if ret else '')
 
 
-def set_atributos(doc, cls, nombres):
+def set_atributos(doc, cls, textos):
+    """Deja exactamente esos atributos. Cada uno es un nombre o 'visibilidad nombre: Tipo [mult] = defecto {props}';
+    de uno que ya existe (por nombre) se conserva el id y lo que no se escriba."""
+    infos = [leer_miembro(t) for t in textos]
+    nombres = [i['nombre'] for i in infos]
     repetidos = sorted({n for n in nombres if nombres.count(n) > 1})
     if repetidos:  # el mismo atributo quedaria dos veces en el archivo, con el mismo _id
         raise MdjError(f'Atributos repetidos: {repetidos}')
     viejos = {a.get('name'): a for a in cls.get('attributes', [])}
     nuevos = []
-    for n in nombres:
+    for info in infos:
+        n = info['nombre']
         a = viejos.get(n) or {'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']), 'name': n, 'type': ''}
+        _aplicar_miembro(doc, a, info, tipo_completo=False)
         nuevos.append(a)
     quitados = [n for n in viejos if n not in nombres]
     cls['attributes'] = nuevos
@@ -1647,13 +1947,110 @@ def set_atributos(doc, cls, nombres):
     return quitados
 
 
+def _firma_clave(info):
+    return (info['nombre'], tuple((p['tipo'] or '').replace(' ', '') for p in info['params']))
+
+
+def _firma_de_operacion(doc, o):
+    def tipo(t):
+        return doc.name_of(t['$ref']) if isinstance(t, dict) and t.get('$ref') else (t if isinstance(t, str) else '')
+    return (o.get('name'), tuple(tipo(p.get('type')).replace(' ', '') for p in o.get('parameters', [])
+                                 if p.get('direction') != 'return'))
+
+
+def set_operaciones(doc, cls, textos, exacto=True):
+    """Operaciones de una clase o interfaz desde su texto UML ('+buscar(estado: String): List<UnidadDTO> {static}').
+    exacto: quedan solo esas (las demas se quitan); si no, solo se agregan las que falten. Una que ya existe (mismo
+    nombre y tipos de parametros, o mismo nombre si es la unica) conserva su id. Rehace el compartimento en todas sus
+    vistas. Devuelve (agregadas, quitadas)."""
+    infos, lanza = [], []
+    for t in textos:
+        m = re.search(r'\s+throws\s+([^{}]+?)\s*(?=\{|$)', t) if isinstance(t, str) else None
+        lanza.append([x.strip() for x in _partir_params(m.group(1)) if x.strip()] if m else None)
+        infos.append(leer_miembro(t[:m.start()] + t[m.end():] if m else t, operacion=True))
+    excepciones = []
+    for nombres in lanza:
+        refs = None
+        if nombres is not None:
+            refs = []
+            for n in nombres:
+                r = tipo_de_texto(doc, n)
+                if not isinstance(r, dict):  # ruta, Tipo:Nombre, id o un nombre repetido
+                    try:
+                        r = ref(doc.find(n, types=('UMLClass', 'UMLInterface'))['_id'])
+                    except MdjError as e:
+                        raise MdjError(f'La excepcion "{n}" (throws): {e}') from None
+                refs.append(r)
+        excepciones.append(refs)
+    claves = [_firma_clave(i) for i in infos]
+    rep = sorted({f'{n}({", ".join(t)})' for n, t in claves if claves.count((n, t)) > 1})
+    if rep:
+        raise MdjError(f'Operaciones repetidas: {rep}')
+    viejas = list(cls.get('operations') or [])
+    usadas, nuevas, agregadas = set(), [], []
+    for info, clave, exc in zip(infos, claves, excepciones):
+        mismo = [o for o in viejas if id(o) not in usadas and _firma_de_operacion(doc, o) == clave]
+        if not mismo:
+            solo = [o for o in viejas if id(o) not in usadas and o.get('name') == info['nombre']]
+            mismo = solo if len(solo) == 1 and sum(1 for i in infos if i['nombre'] == info['nombre']) == 1 else []
+        o = mismo[0] if mismo else {'_type': 'UMLOperation', '_id': doc.new_id(), '_parent': ref(cls['_id']),
+                                    'name': info['nombre']}
+        if not mismo:
+            agregadas.append(info['nombre'])
+        usadas.add(id(o))
+        _aplicar_miembro(doc, o, {**info, 'tipo': None, 'multiplicidad': None, 'defecto': None})
+        previos = {p.get('name'): p for p in o.get('parameters', []) if p.get('direction') != 'return'}
+        params = []
+        for pi in info['params']:
+            pa = previos.get(pi['nombre']) or {'_type': 'UMLParameter', '_id': doc.new_id(), '_parent': ref(o['_id']),
+                                               'name': pi['nombre']}
+            pa['type'] = tipo_de_texto(doc, pi['tipo'])
+            for campo, v in (('multiplicity', pi['multiplicidad']), ('direction', pi['direccion'])):
+                if v:
+                    pa[campo] = v
+                else:
+                    pa.pop(campo, None)
+            params.append(pa)
+        ret = next((p for p in o.get('parameters', []) if p.get('direction') == 'return'), None)
+        if info.get('tipo'):  # tambien ': void', como lo guarda StarUML al escribirlo
+            ret = ret or {'_type': 'UMLParameter', '_id': doc.new_id(), '_parent': ref(o['_id']), 'direction': 'return'}
+            ret['type'] = tipo_de_texto(doc, info['tipo'])
+            if info.get('multiplicidad'):
+                ret['multiplicity'] = info['multiplicidad']
+            params.append(ret)
+        if params:
+            o['parameters'] = params
+        else:
+            o.pop('parameters', None)
+        if exc:  # 'throws A, B': las excepciones que lanza (si no se escribe, quedan las que tenia)
+            o['raisedExceptions'] = exc
+        nuevas.append(o)
+    quitadas = [o.get('name') for o in viejas if id(o) not in usadas] if exacto else []
+    if not exacto:
+        nuevas = [o for o in viejas if id(o) not in usadas] + nuevas
+    cls['operations'] = nuevas
+    if not nuevas:
+        cls.pop('operations', None)
+    doc.reindex()
+    for _, v in doc.views_of(cls['_id']):
+        if any(s.get('_type') == 'UMLOperationCompartmentView' for s in v.get('subViews', [])):
+            rehacer_operaciones_vista(doc, v, cls)
+            v['height'] = max(v.get('height', 0), alto_minimo_vista(v, cls))
+    return agregadas, quitadas
+
+
 def agregar_atributos(doc, cls, nombres):
     """Agrega los atributos que falten (por nombre) sin tocar ni quitar los que ya tiene la clase."""
     existentes = {a.get('name') for a in cls.get('attributes', [])}
-    nuevos = [n for n in dict.fromkeys(nombres) if n not in existentes]
+    infos = {}
+    for t in nombres:
+        i = leer_miembro(t)
+        infos.setdefault(i['nombre'], i)
+    nuevos = [n for n in infos if n not in existentes]
     for n in nuevos:
-        cls.setdefault('attributes', []).append({'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']),
-                                                 'name': n, 'type': ''})
+        a = {'_type': 'UMLAttribute', '_id': doc.new_id(), '_parent': ref(cls['_id']), 'name': n, 'type': ''}
+        _aplicar_miembro(doc, a, infos[n])
+        cls.setdefault('attributes', []).append(a)
     if nuevos:
         for _, v in doc.views_of(cls['_id']):
             rehacer_atributos_vista(doc, v, cls)
@@ -1729,8 +2126,13 @@ def crear_paquete(doc, nombre, dentro_de=None):
 
 def crear_diagrama(doc, tipo, nombre, dentro_de=None, por_defecto=False):
     """Diagrama de clases, de casos de uso o de secuencia. El de secuencia se crea como lo hace StarUML:
-    colaboracion > interaccion > diagrama, con su marco."""
-    padre = doc.find(dentro_de, types=('UMLModel', 'UMLPackage', 'UMLSubsystem')) if dentro_de else modelo_raiz(doc)
+    en un paquete, colaboracion > interaccion > diagrama, con su marco; en una colaboracion que ya existe, una
+    interaccion mas en ella (sus roles se comparten); en un clasificador (subsistema, clase, componente), la
+    interaccion directamente en el y los roles de las lifelines como atributos suyos."""
+    tipos = ('UMLModel', 'UMLPackage', 'UMLSubsystem')
+    if tipo == 'secuencia':
+        tipos += ('UMLCollaboration', 'UMLClass', 'UMLComponent')
+    padre = doc.find(dentro_de, types=tipos) if dentro_de else modelo_raiz(doc)
     if tipo in ('clases', 'casos_de_uso'):
         dg = {'_type': 'UMLClassDiagram' if tipo == 'clases' else 'UMLUseCaseDiagram', '_id': doc.new_id(),
               '_parent': ref(padre['_id']), 'name': nombre}
@@ -1746,8 +2148,12 @@ def crear_diagrama(doc, tipo, nombre, dentro_de=None, por_defecto=False):
                  'nameLabel': ref(l1), 'frameTypeLabel': ref(l2)}
         dg = {'_type': 'UMLSequenceDiagram', '_id': did, '_parent': ref(iid), 'name': nombre, 'ownedViews': [marco]}
         inter = {'_type': 'UMLInteraction', '_id': iid, '_parent': ref(cid), 'name': nombre, 'ownedElements': [dg]}
-        padre.setdefault('ownedElements', []).append(
-            {'_type': 'UMLCollaboration', '_id': cid, '_parent': ref(padre['_id']), 'name': nombre, 'ownedElements': [inter]})
+        if padre['_type'] in ('UMLModel', 'UMLPackage'):
+            padre.setdefault('ownedElements', []).append(
+                {'_type': 'UMLCollaboration', '_id': cid, '_parent': ref(padre['_id']), 'name': nombre, 'ownedElements': [inter]})
+        else:
+            inter['_parent'] = ref(padre['_id'])
+            padre.setdefault('ownedElements', []).append(inter)
     else:
         raise MdjError('tipo debe ser "clases", "casos_de_uso" o "secuencia"')
     if por_defecto:
@@ -1829,6 +2235,10 @@ def vista_nueva(doc, dg, el, x, y, ancho=None, alto=None):
     if plantilla:
         v, o = plantilla
         nv = _clonar(doc, v, {o['_id']: el['_id']})
+        # la plantilla puede estar dentro de un paquete de su diagrama: la copia no (apuntaria a una vista de otro
+        # diagrama, o metida en un paquete que no la contiene)
+        nv.pop('containerView', None)
+        nv.pop('containedViews', None)
         # los renglones de atributos y operaciones son de la otra clase: se rehacen con los de el
         for s in nv.get('subViews', []):
             if s['_type'] in ('UMLAttributeCompartmentView', 'UMLOperationCompartmentView') and 'subViews' in s:
@@ -1887,7 +2297,7 @@ def vista_nueva(doc, dg, el, x, y, ancho=None, alto=None):
         nv['height'] = alto
     elif nv['_type'] != 'UMLActorView':
         # el de la plantilla es el de otra clase, con mas o menos renglones
-        nv['height'] = alto_minimo_vista(nv, el)
+        nv['height'] = alto_vista(doc, nv, el)
     return nv
 
 
@@ -2025,6 +2435,9 @@ def vista_asociacion(doc, dg, asoc, tail_v, head_v, medios=()):
           'tailRoleNameLabel': ref(subs[3]['_id']), 'tailPropertyLabel': ref(subs[4]['_id']), 'tailMultiplicityLabel': ref(subs[5]['_id']),
           'headRoleNameLabel': ref(subs[6]['_id']), 'headPropertyLabel': ref(subs[7]['_id']), 'headMultiplicityLabel': ref(subs[8]['_id']),
           'tailQualifiersCompartment': ref(subs[9]['_id']), 'headQualifiersCompartment': ref(subs[10]['_id'])}
+    if asoc.get('name'):
+        subs[0].pop('visible', None)
+        subs[0].update({'text': asoc['name'], 'width': round(ancho13(asoc['name']), 2)})
     dg.setdefault('ownedViews', []).append(av)
     etiquetas_asoc(doc, av)
     return av
@@ -2194,11 +2607,149 @@ def _opciones_secuencia(opciones):
     return op
 
 
-def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
+def operaciones_heredadas(doc, cls):
+    """Operaciones de una clase o interfaz y de sus superiores (herencia e interfaces que realiza), de la mas
+    cercana a la mas lejana."""
+    sup = {}
+    for o in doc.ids.values():
+        if o and o.get('_type') in ('UMLGeneralization', 'UMLInterfaceRealization'):
+            s, t = o.get('source'), o.get('target')
+            if isinstance(s, dict) and isinstance(t, dict):
+                sup.setdefault(s.get('$ref'), []).append(t.get('$ref'))
+    vistos, cola, out = set(), [cls['_id']], []
+    while cola:
+        i = cola.pop(0)
+        if i in vistos:
+            continue
+        vistos.add(i)
+        out += [x for x in (doc.ids.get(i) or {}).get('operations') or [] if isinstance(x, dict) and x.get('_id')]
+        cola += sup.get(i, [])
+    return out
+
+
+def partir_llamada(texto):
+    """'registrar(dto, id)' -> ('registrar', 'dto, id', 2); sin parentesis -> (texto, None, None)."""
+    texto = (texto or '').strip()
+    i = texto.find('(')
+    if i < 0 or not texto.endswith(')'):
+        return texto, None, None
+    args = texto[i + 1:-1].strip()
+    return texto[:i].strip(), args, (len(_partir_params(args)) if args else 0)
+
+
+def ligar_mensaje(doc, m, tipo):
+    """Liga un mensaje a la operacion de tipo (o de sus superiores) que tiene su nombre y su numero de argumentos:
+    signature y arguments, como lo hace StarUML al elegir la operacion. Devuelve la operacion o None."""
+    nombre, args, n = partir_llamada(m.get('name'))
+    if args is None or not nombre or tipo is None:
+        return None
+    cands = [o for o in operaciones_heredadas(doc, tipo) if o.get('name') == nombre]
+    exactas = [o for o in cands if sum(1 for p in o.get('parameters') or []
+                                        if isinstance(p, dict) and p.get('direction') != 'return') == n]
+    cands = exactas
+    if not cands:
+        return None
+    m['signature'] = ref(cands[0]['_id'])
+    if args:  # sin argumentos StarUML no guarda el campo
+        m['arguments'] = args
+    return cands[0]
+
+
+# Medidas de StarUML (CU-02 real): el compartimento de operandos empieza 23 abajo del borde del fragmento y la guarda
+# de cada operando va en (left + 20, top + 15), de 13 de alto
+PESTANA_FRAGMENTO = 23  # del borde del fragmento a su primer operando: la pestana del operador
+RENGLON_GUARDA = 30  # de la linea de un operando a lo que sigue abajo: el renglon de su guarda
+FIN_FRAGMENTO = 24  # espacio extra despues del ultimo mensaje de un fragmento
+
+
+def _normalizar_fragmentos(fragmentos, n):
+    """[{operador, desde, hasta, nombre, operandos: [{guarda, desde}]}] (numeros de mensaje desde 1) -> lista
+    ordenada de afuera hacia adentro con 'operandos' como [(guarda, desde)] y 'dentro' (cuantos la contienen)."""
+    from .uml import OPERADORES  # uml importa este modulo
+    out = []
+    for f in fragmentos or []:
+        if not isinstance(f, dict):
+            raise MdjError(f'Cada fragmento es un objeto: {f}')
+        oper = f.get('operador')
+        if oper not in OPERADORES:
+            raise MdjError(f'Operador "{oper}" no valido: {", ".join(OPERADORES)}')
+        d, h = f.get('desde'), f.get('hasta')
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and float(x).is_integer() for x in (d, h)) \
+                or not 1 <= d <= h <= n:
+            raise MdjError(f'Fragmento {oper}: desde y hasta son numeros de mensaje de 1 a {n}, con desde <= hasta')
+        d, h = int(d), int(h)
+        ops = f.get('operandos') or [{'guarda': f.get('guarda') or '', 'desde': d}]
+        norm = []
+        for k, o in enumerate(ops):
+            g = (o.get('guarda') or '') if isinstance(o, dict) else ''
+            od = o.get('desde', d if k == 0 else None) if isinstance(o, dict) else None
+            if not isinstance(od, (int, float)) or isinstance(od, bool) or not float(od).is_integer():
+                raise MdjError(f'Fragmento {oper}: cada operando despues del primero dice desde que mensaje empieza')
+            norm.append((g, int(od)))
+        if norm[0][1] != d or any(not norm[k - 1][1] < norm[k][1] <= h for k in range(1, len(norm))):
+            raise MdjError(f'Fragmento {oper} ({d}-{h}): el primer operando empieza en {d} y cada otro operando '
+                           'empieza despues del anterior, sin pasar de hasta')
+        out.append({'operador': oper, 'desde': d, 'hasta': h, 'nombre': f.get('nombre') or '', 'operandos': norm})
+    for a in out:
+        for b in out:
+            if a is b:
+                continue
+            if a['desde'] < b['desde'] <= a['hasta'] < b['hasta']:
+                raise MdjError(f'Los fragmentos {a["operador"]} ({a["desde"]}-{a["hasta"]}) y {b["operador"]} '
+                               f'({b["desde"]}-{b["hasta"]}) se cruzan: uno va dentro del otro o aparte')
+            if a['desde'] <= b['desde'] and b['hasta'] <= a['hasta'] and (a['desde'], a['hasta']) != (b['desde'], b['hasta']):
+                fines = [o[1] for o in a['operandos'][1:]] + [a['hasta'] + 1]
+                inicio = [o[1] for o in a['operandos']]
+                k = max(i for i, x in enumerate(inicio) if x <= b['desde'])
+                if b['hasta'] >= fines[k]:
+                    raise MdjError(f'El fragmento {b["operador"]} ({b["desde"]}-{b["hasta"]}) pasa de un operando a '
+                                   f'otro de {a["operador"]} ({a["desde"]}-{a["hasta"]})')
+
+    def contiene(a, b):
+        return a is not b and a['desde'] <= b['desde'] and b['hasta'] <= a['hasta'] and (
+            (a['desde'], a['hasta']) != (b['desde'], b['hasta']) or out.index(a) < out.index(b))
+    for f in out:
+        f['dentro'] = sum(1 for g in out if contiene(g, f))
+        f['contiene'] = [g for g in out if contiene(f, g)]
+    out.sort(key=lambda f: f['dentro'])
+    for f in out:
+        f['niveles'] = max([g['dentro'] - f['dentro'] for g in f['contiene']] + [0])
+    return out
+
+
+def _izquierda_que_solo_llama(mensajes, x):
+    """De los mensajes (de, a, es_respuesta) de un fragmento: la lifeline mas a la izquierda (segun x) si dentro solo
+    llama y recibe respuestas (nadie la llama ni se llama a si misma); si no, None."""
+    izquierda = min({c for m in mensajes for c in m[:2]}, key=lambda c: x[c])
+    if any(a == izquierda and not r for _, a, r in mensajes):
+        return None
+    return izquierda
+
+
+def _normalizar_notas(notas, n):
+    out = []
+    for x in notas or []:
+        if not isinstance(x, dict) or not isinstance(x.get('texto'), str) or not x['texto'].strip():
+            raise MdjError(f'Cada nota lleva texto y antes o despues (numero de mensaje): {x}')
+        lado = 'antes' if x.get('antes') is not None else 'despues'
+        k = x.get(lado)
+        if not isinstance(k, (int, float)) or isinstance(k, bool) or not float(k).is_integer() or not 1 <= k <= n:
+            raise MdjError(f'Nota "{x["texto"][:30]}": antes o despues es un numero de mensaje de 1 a {n}')
+        out.append({'texto': x['texto'], 'antes': int(k) - 1 if lado == 'antes' else int(k),
+                    'ancho': x.get('ancho')})
+    return out
+
+
+def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmentos=None, notas=None):
     """Rehace por completo un diagrama de secuencia.
     lifelines: [{'clave': 'usr', 'tipo': 'Usuario'}, ...] en orden de izquierda a derecha.
     mensajes: [{'de': clave, 'a': clave, 'nombre': 'buscarCuenta(id)', 'reply': False, 'flujo': 'F1'}, ...]
     Un mensaje con 'de' == 'a' es un auto-mensaje: se dibuja como lazo a la derecha con su activacion anidada.
+    fragmentos: [{'operador': 'alt', 'desde': 3, 'hasta': 9, 'operandos': [{'guarda': 'ok', 'desde': 3},
+    {'guarda': 'else', 'desde': 7}]}] (numeros de mensaje desde 1): deja el espacio de cada uno y la activacion de
+    quien llama sigue en cada operando; la geometria va en la respuesta ('_fragmentos') para dibujarlos.
+    notas: [{'texto': ..., 'antes': n} o {'despues': n}]: cada nota va en un hueco junto a ese mensaje.
+    Cada mensaje que no es respuesta se liga a la operacion de su destino con ese nombre y numero de argumentos.
     """
     op = _opciones_secuencia(opciones)
     rnd = random.Random(op['semilla'])
@@ -2224,6 +2775,8 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
         for k in ('de', 'a'):
             if m[k] not in claves:
                 raise MdjError(f'El mensaje "{m.get("nombre")}" usa la lifeline "{m[k]}", que no esta en la lista')
+    frags = _normalizar_fragmentos(fragmentos, len(mensajes))
+    notas = _normalizar_notas(notas, len(mensajes))
 
     # roles y lifelines: se reusan los que ya existen para ese tipo (primero el rol que se llama como la clave),
     # pero cada clave recibe los suyos: dos lifelines del mismo tipo nunca comparten rol ni objeto
@@ -2265,6 +2818,17 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
 
     # posicion horizontal: la etiqueta mas larga entre dos lifelines no debe pisar las activaciones
     orden = {c: i for i, c in enumerate(claves)}
+    # en un fragmento cuya lifeline de la izquierda solo llama, el fragmento empieza a la derecha de ella: sus
+    # mensajes necesitan ese ancho de mas para que la etiqueta no cruce el borde del fragmento
+    holgura = [0] * len(mensajes)
+    for f in frags:
+        rango = range(f['desde'] - 1, f['hasta'])
+        izquierda = _izquierda_que_solo_llama([(mensajes[k]['de'], mensajes[k]['a'], bool(mensajes[k].get('reply')))
+                                               for k in rango], orden)
+        if izquierda:
+            for k in rango:
+                if izquierda in (mensajes[k]['de'], mensajes[k]['a']):
+                    holgura[k] = max(holgura[k], 2 * (16 + 12 * f['dentro']))
     minimo = {}
     for k, m in enumerate(mensajes):
         i, j = sorted((orden[m['de']], orden[m['a']]))
@@ -2275,7 +2839,7 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
             anidada = (previo is not None and previo['de'] == previo['a'] == m['de'] and orden[m['a']] > orden[m['de']])
             extra = max(0, 44 - op['margen_etiqueta']) if anidada else 0
             minimo[(i, j)] = max(minimo.get((i, j), 0),
-                                 ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'] + extra)
+                                 ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'] + extra + holgura[k])
         elif i + 1 < len(claves):
             minimo[(i, i + 1)] = max(minimo.get((i, i + 1), 0),
                                      AUTO_ETIQUETA + 14 + ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'])
@@ -2314,11 +2878,42 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                 g = max(g, AUTO_ALTO + 36 + rnd.randint(0, 6))
         salto.append(g)
     extra = [0] * len(mensajes)
+    # huecos fijos: cabecera de cada fragmento, separador de cada operando, cierre de cada fragmento y notas
+    n_msg = len(mensajes)
+    cab = [0] * n_msg; sep = [0] * n_msg; cierre = [0] * (n_msg + 1)
+    for f in frags:
+        cab[f['desde'] - 1] += 1
+        for _, d in f['operandos'][1:]:
+            sep[d - 1] += 1
+        cierre[f['hasta']] += FIN_FRAGMENTO
+
+    def guarda(k):
+        """De la linea del operando al mensaje k: el renglon de la guarda (top + 15 a + 28) y, si el mensaje va a la
+        derecha, su etiqueta, que StarUML pone arriba de la linea."""
+        m = mensajes[k]
+        return 32 if (m['de'] == m['a'] or izq_de[k]) else 50
+
+    def estructura(k):
+        """Alto de cabeceras y separadores arriba del mensaje k, desde su linea hasta la mas alta."""
+        n, s_ = cab[k], sep[k]
+        if not n and not s_:
+            return 0
+        return guarda(k) + 53 * n + (4 if s_ else -RENGLON_GUARDA)
+    alto_nota = []
+    for x in notas:
+        ancho = x['ancho'] or max(120, min(320, round(ancho13(x['texto']) * 11 / 13) + 30))
+        x['ancho'] = ancho
+        # StarUML 8 dibuja Arial 11 algo mas ancho y alto que la tabla: con 11 px por renglon el texto se salia
+        alto_nota.append(lineas_nota(x['texto'], ancho - 24) * 13 + 16)
+    hueco_nota = [0] * (n_msg + 1)
+    for x, h in zip(notas, alto_nota):
+        hueco_nota[x['antes']] += h + 34  # deja libre la etiqueta de una respuesta que va debajo de su linea
+    fijo = [estructura(k) + cierre[k] + hueco_nota[k] for k in range(n_msg)]
 
     def armar():
         y = op['y_inicio']; plan = []
         for k, m in enumerate(mensajes):
-            y += salto[k] + extra[k]
+            y += salto[k] + extra[k] + fijo[k]
             plan.append((m['de'], m['a'], m['nombre'], bool(m.get('reply')), y))
         return plan
 
@@ -2334,9 +2929,19 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                 alto[e['k']] = max(16, y_fin - 6 - inicio) if y_fin is not None else 20
             else:
                 alto[e['k']] = max(y_fin - e['y0'], 20) if y_fin is not None else max(28, e['ultimo'] - e['y0'] + 10)
+        foto = {}
         for k, (o, t, nom, rep, y) in enumerate(plan):
             while pila and pila[-1].get('auto'):
                 cerrar(pila.pop(), y)
+            for i, f in enumerate(frags):
+                if f['desde'] == k + 1:
+                    foto[i] = list(pila)
+                elif any(d == k + 1 for _, d in f['operandos'][1:]) and i in foto:
+                    # otro operando: lo que se abrio en el anterior se cierra y se vuelve a como estaba al entrar
+                    for e in reversed(pila):
+                        if all(e is not x for x in foto[i]):
+                            cerrar(e)
+                    pila[:] = foto[i]
             if rep:
                 while pila and pila[-1]['ll'] != o:
                     cerrar(pila.pop())
@@ -2403,8 +3008,59 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     else:
         empujados.append('AVISO: quedaron etiquetas sobre activaciones')
     empujados += [f'mensaje {k + 1} bajado {e}px' for k, e in enumerate(extra) if e]
-    fin = plan[-1][4] + 60
+    fin = plan[-1][4] + 60 + cierre[n_msg] + hueco_nota[n_msg]
     H = fin - 40
+
+    # fragmentos: franja de cada operando y ancho de los mensajes que encierra (los de adentro mas angostos)
+    ys = [p[4] for p in plan]
+
+    def empiezan(k, dentro_de=None):
+        return sum(1 for g in frags if g['desde'] == k + 1 and (dentro_de is None or g in dentro_de))
+
+    def tope(k, dentro_de=None):
+        """y de la linea del operando que empieza en el mensaje k por fuera de los fragmentos que empiezan ahi (los
+        de dentro_de): cada uno deja su pestana y el renglon de la guarda del de afuera."""
+        return ys[k] - guarda(k) - (PESTANA_FRAGMENTO + RENGLON_GUARDA) * empiezan(k, dentro_de)
+
+    def extension(k):
+        o, t, nom, rep, y = plan[k]
+        e0, e1, _, _ = caja_etiqueta(k, o, t, nom, y)
+        xs = [centro_ll[o] - 7, centro_ll[t] + 7, centro_ll[t] - 7, centro_ll[o] + 7, e0, e1]
+        if o == t:
+            xs.append(geometria_auto(k, centro_ll[o], y)[0] + AUTO_ANCHO)
+        return min(xs), max(xs)
+    geo = {}
+    for i in sorted(range(len(frags)), key=lambda i: -frags[i]['dentro']):
+        f = frags[i]
+        rango = range(f['desde'] - 1, f['hasta'])
+        ext = [extension(k) for k in rango]
+        margen = 14 + 14 * f['niveles']
+        izq, der = min(a for a, _ in ext) - margen, max(b for _, b in ext) + margen
+        # la lifeline de la izquierda que solo llama y recibe respuestas (nadie la llama dentro): el fragmento empieza
+        # a la derecha de su activacion (10 del centro, como en StarUML), asi la cabecera y las guardas no quedan sobre
+        # su linea de vida
+        izquierda = _izquierda_que_solo_llama([plan[k][:2] + (plan[k][3],) for k in rango], centro_ll)
+        if izquierda:
+            otras_x = [min(caja_etiqueta(k, *plan[k][:3], plan[k][4])[0],
+                           *(centro_ll[c] - 7 for c in plan[k][:2] if c != izquierda)) for k in rango]
+            izq = max(izq, min(centro_ll[izquierda] + 10 + 12 * f['dentro'], min(otras_x) - 6))
+        for g in f['contiene']:
+            gi = geo[next(j for j, x in enumerate(frags) if x is g)]
+            izq, der = min(izq, gi['izq'] - 12), max(der, gi['der'] + 12)
+        der = max([der] + [izq + ancho13(f'[{gu}]') + 60 for gu, _ in f['operandos']])
+        interiores = [g for g in f['contiene'] if g['desde'] == f['desde']]
+        arriba = tope(f['desde'] - 1, interiores) - PESTANA_FRAGMENTO
+        abajo = ys[f['hasta'] - 1] + 18 + 12 * sum(1 for g in f['contiene'] if g['hasta'] == f['hasta'])
+        cortes = [arriba + PESTANA_FRAGMENTO] + [tope(d - 1, f['contiene']) for _, d in f['operandos'][1:]] + [abajo]
+        geo[i] = {'operador': f['operador'], 'nombre': f['nombre'], 'izq': round(izq), 'der': round(der),
+                  'arriba': round(arriba), 'abajo': round(abajo),
+                  'operandos': [(gu, round(cortes[j]), round(cortes[j + 1])) for j, (gu, _) in enumerate(f['operandos'])]}
+    if geo and min(g['izq'] for g in geo.values()) < 12:
+        corr = 12 - min(g['izq'] for g in geo.values())
+        for c in centro_ll:
+            centro_ll[c] += corr
+        for g in geo.values():
+            g['izq'] += corr; g['der'] += corr
 
     # vistas: se regeneran las de lifelines y mensajes; el marco, las notas y lo demas se conservan
     regeneradas = ('UMLSeqLifelineView', 'UMLSeqMessageView')
@@ -2417,8 +3073,12 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
         t = tipo_de[c]; cx, w = centro_ll[c], ancho_ll[c]; left = cx - w // 2
         vid, ncid, l0, l1, l2, l3, lp = [doc.new_id() for _ in range(7)]
         k = doc.kind(t)
+        # las de analisis (actor, boundary, control, entity) con icono; las de diseno con el nombre en una caja,
+        # como las deja StarUML (sin stereotypeDisplay)
+        icono = k in ('entity', 'boundary', 'control', 'actor')
+        y_nom, y_comp, alto_comp, y_linea = (87, 80, 25, 106) if icono else (47, 40, 40, 81)
         lab0 = {'_type': 'LabelView', '_id': l0, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                'left': left, 'top': 87, 'width': w - 9, 'height': 13}
+                'left': left, 'top': y_nom, 'width': w - 9, 'height': 13}
         if k in ('entity', 'boundary', 'control'):
             lab0['text'] = f'«{k}»'
         ll_id = lifeline[c]
@@ -2427,26 +3087,33 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
                  {'_type': 'UMLNameCompartmentView', '_id': ncid, '_parent': ref(vid), 'model': ref(ll_id),
                   'subViews': [lab0,
                                {'_type': 'LabelView', '_id': l1, '_parent': ref(ncid), 'font': 'Arial;13;1', 'parentStyle': True,
-                                'left': left + 5, 'top': 87, 'width': w - 9, 'height': 13, 'text': ': ' + (t.get('name') or '')},
+                                'left': left + 5, 'top': y_nom, 'width': w - 9, 'height': 13, 'text': ': ' + (t.get('name') or '')},
                                {'_type': 'LabelView', '_id': l2, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                                'left': left, 'top': 87, 'width': 103.30810546875, 'height': 13, 'text': f'(from {inter.get("name", "")})'},
+                                'left': left, 'top': y_nom, 'width': 103.30810546875, 'height': 13, 'text': f'(from {inter.get("name", "")})'},
                                {'_type': 'LabelView', '_id': l3, '_parent': ref(ncid), 'visible': False, 'font': 'Arial;13;0', 'parentStyle': True,
-                                'left': left, 'top': 87, 'height': 13, 'horizontalAlignment': 1}],
-                  'font': 'Arial;13;0', 'parentStyle': True, 'left': left, 'top': 80, 'width': w + 1, 'height': 25,
+                                'left': left, 'top': y_nom, 'height': 13, 'horizontalAlignment': 1}],
+                  'font': 'Arial;13;0', 'parentStyle': True, 'left': left, 'top': y_comp, 'width': w + 1, 'height': alto_comp,
                   'stereotypeLabel': ref(l0), 'nameLabel': ref(l1), 'namespaceLabel': ref(l2), 'propertyLabel': ref(l3)},
                  {'_type': 'UMLLinePartView', '_id': lp, '_parent': ref(vid), 'model': ref(ll_id), 'font': 'Arial;13;0',
-                  'parentStyle': False, 'left': cx, 'top': 106, 'width': 1, 'height': H - 66}],
+                  'parentStyle': False, 'left': cx, 'top': y_linea, 'width': 1, 'height': H - (y_linea - 40)}],
              'font': 'Arial;13;0', 'parentStyle': False, 'left': left, 'top': 40, 'width': w, 'height': H,
-             'stereotypeDisplay': 'icon', 'nameCompartment': ref(ncid), 'linePart': ref(lp)}
+             'nameCompartment': ref(ncid), 'linePart': ref(lp)}
+        if icono:
+            v['stereotypeDisplay'] = 'icon'
         vistas.append(v)
         linepart[c] = lp
-    nuevos = []
+    nuevos, ligados = [], 0
     for k, (o, t, nom, rep, y) in enumerate(plan):
         mid = doc.new_id()
         m = {'_type': 'UMLMessage', '_id': mid, '_parent': ref(inter['_id']), 'name': nom,
              'source': ref(lifeline[o]), 'target': ref(lifeline[t])}
         if rep:
             m['messageSort'] = 'reply'
+            ligada = None
+        else:
+            ligada = ligar_mensaje(doc, m, tipo_de[t])
+            if ligada:
+                ligados += 1
         nuevos.append(m)
         xo, xt = centro_ll[o], centro_ll[t]
         texto = f'{k + 1} : {nom}'
@@ -2485,6 +3152,8 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
              'nameLabel': ref(sv[0]), 'stereotypeLabel': ref(sv[1]), 'propertyLabel': ref(sv[2]), 'activation': ref(sv[3])}
         if rep:
             v['subViews'][3]['visible'] = False
+        if ligada:
+            v['showType'] = False  # muestra los argumentos del mensaje, no los tipos de la operacion
         vistas.append(v)
     # lo conservado que cuelga de una vista regenerada (p. ej. el enlace de una nota a una lifeline vieja) se descarta
     # y se reporta; lo demas queda encima de lo generado
@@ -2497,13 +3166,65 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
             otras.remove(v)
             quitados |= _ids_y_refs(v)[0]
             descartadas.append(v['_type'])
+    if fragmentos is not None:
+        # los fragmentos se vuelven a dibujar con los mensajes nuevos: los anteriores salen (vista y modelo)
+        viejos_fr = [v for v in otras if v['_type'] == 'UMLCombinedFragmentView']
+        quitar = {(v.get('model') or {}).get('$ref') for v in viejos_fr}
+        otras = [v for v in otras if v not in viejos_fr]
+        inter['fragments'] = [f for f in inter.get('fragments') or []
+                              if not (isinstance(f, dict) and f.get('_id') in quitar)]
+    textos = {x['texto'] for x in notas}
+    otras = [v for v in otras if not (v['_type'] == 'UMLNoteView' and v.get('text') in textos)]
     vistas += otras
     inter['messages'] = nuevos
     dg['ownedViews'] = vistas
+    cajas_act, notas_puestas = [], []
+    for k, hh in alto.items():
+        o_, t_, y_ = plan[k][0], plan[k][1], plan[k][4]
+        if o_ == t_:
+            _, izq_, arriba_ = geometria_auto(k, centro_ll[t_], y_)
+            cajas_act.append((izq_, arriba_, izq_ + 14, arriba_ + hh))
+        elif not plan[k][3]:
+            cajas_act.append((centro_ll[t_] - 7, y_, centro_ll[t_] + 7, y_ + hh))
+
+    def _x_nota(x0, y0, ancho, h, minimo=12):
+        """Lugar para la nota: sin tapar activaciones y cruzando las menos lineas de vida; entre los que empatan, el
+        mas cerca de x0 (junto a su mensaje). Prueba x0 y los huecos justo a la derecha o a la izquierda de cada
+        lifeline."""
+        cruzan = [c for c in cajas_act if c[1] < y0 + h + 4 and c[3] > y0 - 4]
+        centros = sorted(centro_ll.values())
+        cands = [x0] + [c + 15 for c in centros] + [c - 15 - ancho for c in centros]
+        mejor = None
+        for x in cands:
+            if x < minimo or any(a - 6 < x + ancho and b + 6 > x for a, _, b, _ in cruzan):
+                continue
+            costo = (sum(1 for c in centros if x - 2 < c < x + ancho + 2), abs(x - x0))
+            if mejor is None or costo < mejor[0]:
+                mejor = (costo, x)
+        if mejor is None:  # todo tapa algo: a la derecha de la ultima activacion
+            return round(max([x0] + [b + 8 for _, _, b, _ in cruzan]))
+        return round(mejor[1])
+    for x, h in zip(notas, alto_nota):
+        k = x['antes']
+        if k < n_msg:
+            o, t = plan[k][0], plan[k][1]
+            antes = sum(hh + 34 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) > notas.index(x))
+            base = ys[k] - estructura(k) if (cab[k] or sep[k]) else ys[k] - 20
+            y_nota = base - 8 - antes - h
+        else:
+            o, t = plan[-1][0], plan[-1][1]
+            antes = sum(hh + 34 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) < notas.index(x))
+            y_nota = ys[-1] + 30 + cierre[n_msg] + antes
+        # dentro de un fragmento (no antes de su cabecera) la nota queda dentro de su borde
+        borde = max([g['izq'] + 10 for i, g in geo.items() if frags[i]['desde'] - 1 < k <= frags[i]['hasta'] - 1] + [12])
+        notas_puestas.append(nota(doc, dg, x['texto'], _x_nota(max(min(centro_ll[o], centro_ll[t]) + 15, borde), y_nota,
+                                                              x['ancho'], h, borde), round(y_nota),
+             x['ancho'], h))
     derecha = max(centro_ll[c] + ancho_ll[c] - ancho_ll[c] // 2 for c in claves)
     derecha = max([derecha] + [round(caja_etiqueta(k, o, t, nom, y)[1]) if o == t else
                                round((centro_ll[o] + centro_ll[t]) / 2 + ancho13(f'{k + 1} : {nom}') / 2)
-                               for k, (o, t, nom, rep, y) in enumerate(plan)])
+                               for k, (o, t, nom, rep, y) in enumerate(plan)] + [g['der'] for g in geo.values()] +
+                   [v['left'] + v['width'] for v in notas_puestas])
     for fr in frames:
         fr['left'] = 8; fr['top'] = 10; fr['width'] = derecha + 28 - 8; fr['height'] = fin + 26 - 10
         for s in fr.get('subViews', []):
@@ -2518,4 +3239,5 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None):
     doc.reindex()
     return {'mensajes': len(nuevos), 'lifelines': len(participantes), 'alto': fin, 'ancho': derecha,
             'lifelines_quitadas': len(viejos_ll - nuevos_ll), 'roles_quitados': len(roles_libres), 'ajustes': empujados,
-            'vistas_conservadas': len(otras), 'vistas_descartadas': descartadas}
+            'vistas_conservadas': len(otras), 'vistas_descartadas': descartadas, 'mensajes_ligados': ligados,
+            'notas': len(notas), '_fragmentos': [geo[i] for i in range(len(frags))]}

@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from . import mdj as M          # noqa: E402
+from . import proyecto as PR     # noqa: E402
 from . import render as R       # noqa: E402
 from . import codigo as C      # noqa: E402
 from . import programa as P     # noqa: E402
@@ -541,6 +542,43 @@ def t_respaldar(a):
     return {'respaldo': M.backup_file(os.path.abspath(os.path.expanduser(a['archivo'])), a.get('carpeta'))}
 
 
+@tool('mdj_proyecto_crear', 'Crea un archivo .mdj nuevo como File > New de StarUML: el proyecto con un modelo "Model" y '
+      'su diagrama de clases "Main" y, con perfil (default true), el perfil estandar de UML que StarUML agrega para '
+      'boundary, control y entity. Con vistas_4_1 en lugar de "Model" crea los modelos Use Case View, Logical View, '
+      'Component View y Deployment View (con sus diagramas, salvo Logical View). No '
+      'sobrescribe un archivo que ya existe.',
+      obj({'archivo': ARCHIVO, 'nombre': S(description='Nombre del proyecto (default: el del archivo)'),
+           'perfil': B(description='Agregar el perfil estandar (default true)'),
+           'vistas_4_1': B(description='Modelos de las vistas 4+1 en lugar de "Model" (default false)')}, ['archivo']),
+      rw('Crear proyecto'))
+def t_proyecto_crear(a):
+    archivo = os.path.abspath(os.path.expanduser(a['archivo']))
+    if not archivo.lower().endswith('.mdj'):
+        raise M.MdjError('El archivo debe terminar en .mdj')
+    if os.path.exists(archivo):
+        raise M.MdjError(f'{archivo} ya existe: no se sobrescribe')
+    os.makedirs(os.path.dirname(archivo) or '.', exist_ok=True)
+    nombre = a.get('nombre') or os.path.splitext(os.path.basename(archivo))[0]
+    nid = P._nuevo_id
+    p = PR.proyecto_nuevo(nombre, nid, perfil=a.get('perfil') is not False)
+    if a.get('vistas_4_1'):
+        modelos = []
+        for vista, tipo in (('Use Case View', 'UMLUseCaseDiagram'), ('Logical View', None),
+                            ('Component View', 'UMLComponentDiagram'), ('Deployment View', 'UMLDeploymentDiagram')):
+            mid = nid()
+            modelos.append({'_type': 'UMLModel', '_id': mid, '_parent': M.ref(p['_id']), 'name': vista,
+                            'ownedElements': [{'_type': tipo, '_id': nid(), '_parent': M.ref(mid), 'name': vista,
+                                               **({} if modelos else {'defaultDiagram': True})}] if tipo else []})
+        p['ownedElements'] = [o for o in p['ownedElements'] if o['_type'] != 'UMLModel'] + modelos
+    with open(archivo, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(p, f, ensure_ascii=False, indent='\t')
+    doc = M.Doc(archivo)
+    return {'archivo': archivo, 'proyecto': p['_id'], 'perfil': a.get('perfil') is not False,
+            'diagramas': [{'nombre': d.get('name'), 'id': d['_id'], 'tipo': d['_type']} for d in doc.diagrams()
+                          if d['_type'] != 'UMLProfileDiagram'],
+            'integridad': {k: v for k, v in M.validar(doc, oose=False).items() if k.startswith('n_')}}
+
+
 @tool('mdj_clase_crear', 'Crea una clase (estereotipo boundary, control, entity o ninguno) o un actor (estereotipo actor) '
       'en un paquete, con atributos (no para boundary, control ni actores) y documentacion. Falla si en ese paquete ya '
       'hay una clase con ese nombre (o un actor, si se crea un actor). Para dibujarla usa mdj_vista_agregar.',
@@ -565,7 +603,10 @@ def t_clase_crear(a):
     doc.reindex()
     if a.get('atributos'):
         M.set_atributos(doc, c, a['atributos'])
-    return escribir(doc, a, {'clase': c['_id']})
+    extra = {'clase': c['_id']}
+    if getattr(doc, 'perfil_agregado', False):
+        extra['perfil_agregado'] = 'El proyecto no tenia el perfil estandar de UML: se agrego, como lo hace StarUML'
+    return escribir(doc, a, extra)
 
 
 @tool('mdj_paquete_crear', 'Crea un paquete dentro del modelo raiz (o dentro del modelo o paquete indicado). Falla si '
@@ -586,7 +627,10 @@ def t_paquete_crear(a):
       'sysml_bloques, sysml_bloque_interno, sysml_parametrico) o el tipo de StarUML (mdj_catalogo los lista). '
       'Con por_defecto=true queda como el que abre StarUML.',
       obj({'archivo': ARCHIVO, 'tipo': S(), 'nombre': S(),
-           'dentro_de': S(description='Nombre o id del modelo, paquete u otro contenedor padre (default: el modelo raiz)'),
+           'dentro_de': S(description='Nombre o id del modelo, paquete u otro contenedor padre (default: el modelo raiz). '
+                                      'Secuencia: en un paquete crea colaboracion e interaccion; en una colaboracion, '
+                                      'otra interaccion que comparte sus roles; en un subsistema o clase, la interaccion '
+                                      'va directo en el y los roles son atributos suyos'),
            'por_defecto': B(description='Abrirlo por defecto al cargar el archivo (el que abria antes deja de hacerlo)'),
            'salida': SALIDA, 'forzar': FORZAR},
           ['archivo', 'tipo', 'nombre']), rw('Crear diagrama', destructive=True))
@@ -714,6 +758,8 @@ def t_diagrama_generar(a):
            'metodos': S(enum=list(M.METODOS_OOSE), description='Que metodos admite la revision OOSE de la respuesta: '
                                                               'ninguno (default), control_getset o control_entidad, '
                                                               'como en mdj_validar'),
+           'mostrar_operaciones': B(description='El control y las entidades con metodos los muestran; las cajas se '
+                                                 'miden y se acomodan con ellos'),
            'salida': SALIDA, 'forzar': FORZAR},
           ['archivo', 'diagrama', 'paquete', 'actores', 'pantallas', 'control', 'entidades']),
       rw('Generar robustez', destructive=True))  # reemplaza atributos y documentacion de lo que reusa
@@ -721,7 +767,7 @@ def t_robustez_generar(a):
     doc = M.Doc(a['archivo'])
     r = RB.generar_robustez(doc, a['diagrama'], a['paquete'], a['actores'], a['pantallas'], a['control'],
                             a['entidades'], a.get('asociaciones') or [], bool(a.get('lineas_control')),
-                            a.get('generalizaciones') or [])
+                            a.get('generalizaciones') or [], bool(a.get('mostrar_operaciones')))
     r['oose'] = M.reglas_oose(doc, a.get('metodos') or 'ninguno')
     return escribir(doc, a, r)
 
@@ -801,8 +847,16 @@ def t_documentacion(a):
     return escribir(doc, a)
 
 
+MIEMBRO_ATRIBUTO = ('Cada atributo es su nombre o su texto UML: visibilidad (+ - # ~), nombre, ": Tipo", '
+                    '"[multiplicidad]", "= valor" y {static} o {readOnly}; p. ej. "-idUnidad: Long" o '
+                    '"-instance: EquipoBO {static}". Un tipo que es una clase, interfaz o enumeracion del modelo (una '
+                    'sola con ese nombre) queda como referencia a ella; lo que no se escriba de uno que ya existe se '
+                    'queda como estaba.')
+
+
 @tool('mdj_atributos', 'Deja la lista de atributos de una clase exactamente como se indica (conserva los ids de los que ya '
-      'existian, crea los nuevos, quita los que sobran) y rehace el compartimento de atributos en todas sus vistas.',
+      'existian, crea los nuevos, quita los que sobran) y rehace el compartimento de atributos en todas sus vistas. '
+      + MIEMBRO_ATRIBUTO,
       obj({'archivo': ARCHIVO, 'clase': S(), 'atributos': {'type': 'array', 'items': {'type': 'string'}},
            'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'clase', 'atributos']), rw('Atributos', destructive=True))
 def t_atributos(a):
@@ -814,14 +868,72 @@ def t_atributos(a):
     return escribir(doc, a, {'quitados': quitados})
 
 
-EXTREMOS_ASOCIACION = ('UMLClass', 'UMLActor', 'UMLInterface')
+@tool('mdj_vista_opciones', 'Cambia como se ven clases, interfaces o actores en un diagrama, como el menu Format de '
+      'StarUML: mostrar_atributos / mostrar_operaciones (suppressAttributes / suppressOperations), firma de las '
+      'operaciones (showOperationSignature) y notacion (icon, label, decoration, none). dentro pone la vista dentro de '
+      'otra en el dibujo (containerView; "" la saca) sin mover el elemento en el modelo. Rehace los compartimentos y, '
+      'si la caja tenia el alto justo, la ajusta. Sin diagrama cambia sus vistas en todos los diagramas.',
+      obj({'archivo': ARCHIVO, 'elementos': {'type': 'array', 'items': S(), 'description': 'Ids, nombres o Tipo:Nombre'},
+           'diagrama': S(description='Diagrama (opcional: si no, todos donde esta dibujado)'),
+           'mostrar_atributos': B(), 'mostrar_operaciones': B(), 'firma': B(),
+           'notacion': S(enum=list(M.NOTACIONES)),
+           'dentro': S(description='Elemento o vista que la contiene en ese diagrama ("" para sacarla); requiere diagrama'),
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'elementos']), rw('Opciones de vista', destructive=True))
+def t_vista_opciones(a):
+    doc = M.Doc(a['archivo'])
+    dg = doc.diagram(a['diagrama']) if a.get('diagrama') else None
+    dentro = None
+    if a.get('dentro') is not None:
+        if dg is None:
+            raise M.MdjError('dentro requiere diagrama')
+        dentro = doc.view_in(dg, a['dentro']) if a['dentro'] else False
+    res = []
+    for e in a['elementos']:
+        if dg is not None:
+            vistas = [doc.view_in(dg, e)]
+        else:
+            el = doc.find(e)
+            vistas = [v for _, v in doc.views_of(el['_id'])]
+            if not vistas:
+                raise M.MdjError(f'"{e}" no esta dibujado en ningun diagrama')
+        for v in vistas:
+            if dentro and dentro is v:
+                raise M.MdjError(f'"{e}" no puede ir dentro de si misma')
+            res.append({'elemento': e, 'vista': v['_id'],
+                        'cambios': M.opciones_vista(doc, v, a.get('mostrar_atributos'), a.get('mostrar_operaciones'),
+                                                    a.get('firma'), a.get('notacion'), dentro)})
+    return escribir(doc, a, {'vistas': res})
+
+
+@tool('mdj_operaciones', 'Pone las operaciones (metodos) de una clase o interfaz desde su texto UML: visibilidad '
+      '(+ - # ~), nombre, parametros "(nombre: Tipo, otro: Tipo[*])", ": Retorno" y {static}, {abstract} o {query}; '
+      'p. ej. "+buscarUnidades(estado: String, nombreEquipo: String): List<UnidadDTO>" o "+getInstance(): EquipoBO '
+      '{static}". "throws A, B" al final (antes de las {propiedades}) pone las excepciones que lanza (clases del '
+      'modelo). modo exacto (default) deja solo esas; agregar solo agrega las que falten. Una que ya existe (mismo '
+      'nombre y tipos) conserva su id. Rehace el compartimento de operaciones en todas sus vistas. En analisis, '
+      'boundary y actores no llevan metodos.',
+      obj({'archivo': ARCHIVO, 'clase': S(description='Clase o interfaz (id, nombre, Tipo:Nombre o ruta)'),
+           'operaciones': {'type': 'array', 'items': {'type': 'string'}},
+           'modo': S(enum=['exacto', 'agregar'], description='exacto (default) o agregar'),
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'clase', 'operaciones']),
+      rw('Operaciones', destructive=True))
+def t_operaciones(a):
+    doc = M.Doc(a['archivo'])
+    c = doc.find(a['clase'], types=('UMLClass', 'UMLInterface', 'UMLEnumeration', 'UMLDataType', 'UMLComponent'))
+    if doc.kind(c) in ('boundary', 'actor') and a['operaciones'] and not M.en_diseno(doc, c['_id']):
+        raise M.MdjError('En analisis las boundary y los actores van sin metodos')
+    agregadas, quitadas = M.set_operaciones(doc, c, a['operaciones'], exacto=(a.get('modo') or 'exacto') == 'exacto')
+    return escribir(doc, a, {'agregadas': agregadas, 'quitadas': quitadas})
+
+
+EXTREMOS_ASOCIACION = ('UMLClass', 'UMLActor', 'UMLInterface', 'UMLUseCase')
 
 
 def _extremo_asociacion(doc, spec, campo):
     try:
         return doc.find(spec, types=EXTREMOS_ASOCIACION)
     except M.MdjError as e:
-        raise M.MdjError(f'"{campo}": {e}. Los extremos de una asociacion son clases, actores o interfaces '
+        raise M.MdjError(f'"{campo}": {e}. Los extremos de una asociacion son clases, actores, interfaces o casos de uso '
                          '(para otros elementos usa mdj_relacion_crear o mdj_dibujar)') from None
 
 
@@ -837,10 +949,10 @@ def _duenio_asociacion(doc, spec):
                          'en un paquete o en un clasificador (clase, actor, interfaz...)') from None
 
 
-@tool('mdj_asociacion_crear', 'Crea una asociacion entre dos clases, actores o interfaces, con multiplicidades, roles y '
-      'navegabilidad ("hacia" = flecha al segundo, "ambos", "ninguno", "desde"). Si se da diagrama, tambien la dibuja '
-      'entre sus vistas con los puntos intermedios indicados.',
-      obj({'archivo': ARCHIVO, 'desde': S(), 'hacia': S(), 'mult_desde': S(), 'mult_hacia': S(), 'rol_desde': S(),
+@tool('mdj_asociacion_crear', 'Crea una asociacion entre dos clases, actores, interfaces o casos de uso (actor con su '
+      'caso de uso), con nombre, multiplicidades, roles y navegabilidad ("hacia" = flecha al segundo, "ambos", '
+      '"ninguno", "desde"). Si se da diagrama, tambien la dibuja entre sus vistas con los puntos intermedios indicados.',
+      obj({'archivo': ARCHIVO, 'desde': S(), 'hacia': S(), 'nombre': S(), 'mult_desde': S(), 'mult_hacia': S(), 'rol_desde': S(),
            'rol_hacia': S(), 'navegable': S(enum=['hacia', 'ambos', 'ninguno', 'desde']), 'duenio': S(),
            'diagrama': S(), 'puntos': PUNTOS, 'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'desde', 'hacia']),
       rw('Crear asociacion'))
@@ -854,6 +966,8 @@ def t_asoc_crear(a):
     du = _duenio_asociacion(doc, a['duenio']) if a.get('duenio') else x
     asoc = M.asociacion_crear(doc, x, y, a.get('mult_desde', ''), a.get('mult_hacia', ''), a.get('rol_desde', ''),
                               a.get('rol_hacia', ''), a.get('navegable') or 'hacia', du)
+    if a.get('nombre'):
+        asoc['name'] = a['nombre']
     extra = {'asociacion': asoc['_id'], 'avisos': avisos}
     if a.get('diagrama'):
         dg = doc.diagram(a['diagrama'])
@@ -994,13 +1108,48 @@ def t_nota(a):
     return escribir(doc, a, {'vista': nv['_id'], 'alto': nv['height']})
 
 
+OPERANDOS = {'type': 'array', 'description': 'Operandos en orden: el primero empieza en desde y cada otro en su '
+                                            'mensaje, p. ej. [{"guarda": "hay danios", "desde": 4}, {"guarda": "else", '
+                                            '"desde": 9}]',
+             'items': obj({'guarda': S(), 'desde': N(description='Numero del primer mensaje del operando')})}
+
+
+@tool('mdj_fragmento', 'Encierra mensajes de un diagrama de secuencia en un fragmento combinado (loop, opt, alt, break, '
+      'par...) con su guarda: desde y hasta son los numeros de los mensajes (los de mdj_secuencia). Un operando por '
+      'guarda; con alt, la segunda suele ser "else". Con operandos cada uno encierra sus mensajes (alt con mensajes '
+      'en la rama else). En analisis el curso solo usa loop (los demas los marca mdj_validar); en diseno se permiten '
+      'todos. No mueve los mensajes: para que cada fragmento tenga su espacio (cabecera, guardas, anidados) pasalos '
+      'en fragmentos de mdj_secuencia_generar.',
+      obj({'archivo': ARCHIVO, 'diagrama': S(), 'operador': S(enum=list(U.OPERADORES)),
+           'desde': N(description='Numero del primer mensaje que encierra'),
+           'hasta': N(description='Numero del ultimo mensaje que encierra'),
+           'nombre': S(description='Nombre del fragmento (opcional)'),
+           'guardas': {'type': 'array', 'items': S(), 'description': 'Una por operando, p. ej. ["por cada unidad"] o '
+                                                                     '["hay danios", "else"]'},
+           'operandos': OPERANDOS,
+           'salida': SALIDA, 'forzar': FORZAR}, ['archivo', 'diagrama', 'operador', 'desde', 'hasta']),
+      rw('Fragmento'))
+def t_fragmento(a):
+    doc = M.Doc(a['archivo'])
+    for k in ('desde', 'hasta'):
+        if not float(a[k]).is_integer():
+            raise M.MdjError(f'"{k}" es el numero de un mensaje')
+    r = U.fragmento(doc, a['diagrama'], a['operador'], int(a['desde']), int(a['hasta']), a.get('nombre') or '',
+                    a.get('guardas') or [], a.get('operandos'))
+    r['fragmentos_marcados'] = [x for x in M.reglas_oose(doc, 'control_entidad')['problemas'] if 'fragmento' in x]
+    return escribir(doc, a, r)
+
+
 @tool('mdj_secuencia_generar', 'Rehace por completo un diagrama de secuencia a partir de la lista de lifelines y mensajes, '
       'con las reglas de trabajo: vistas completas, espaciado 29-36 / 50-56 / extra entre flujos (por omision), '
       'activaciones con pila de llamadas y separacion de lifelines segun el ancho de las etiquetas. Baja los mensajes '
       'cuya etiqueta caeria sobre una activacion; si aun asi queda alguna, lo avisa en ajustes. Un mensaje '
       'con de == a es un auto-mensaje (lazo a la derecha con activacion anidada). Reusa roles y lifelines existentes del '
       'mismo tipo y conserva el marco. En una secuencia de analisis la respuesta trae tambien la revision del flujo '
-      '(flujo: pantallas a la vista y alterno desde el desvio, como mdj_secuencia_revisar).',
+      '(flujo: pantallas a la vista y alterno desde el desvio, como mdj_secuencia_revisar). Cada mensaje que no es '
+      'respuesta se liga a la operacion de su destino con ese nombre y numero de argumentos (signature y arguments). '
+      'Las lifelines de analisis (actor, boundary, control, entity) van con icono y las de diseno con el nombre en '
+      'una caja.',
       obj({'archivo': ARCHIVO, 'diagrama': S(),
            'lifelines': {'type': 'array', 'description': 'En orden de izquierda a derecha',
                          'items': obj({'clave': S(), 'tipo': S(description='Nombre o id de la clase/actor')}, ['clave', 'tipo'])},
@@ -1009,6 +1158,19 @@ def t_nota(a):
                                                       ['de', 'a', 'nombre'])},
            'opciones': {'type': 'object', 'description': 'y_inicio, espaciado [a,b], espaciado_izq_der [a,b], extra_flujo [a,b], '
                                                          'semilla, margen_etiqueta, separacion_minima'},
+           'fragmentos': {'type': 'array', 'description': 'Fragmentos combinados (loop, opt, alt...) por numero de '
+                                                         'mensaje; pueden ir uno dentro de otro. Se deja el espacio de su '
+                                                         'cabecera y de cada guarda, y en cada operando la activacion de '
+                                                         'quien llama sigue abierta. Si se pasa (aunque sea []), los '
+                                                         'fragmentos que ya tenia el diagrama se quitan',
+                          'items': obj({'operador': S(enum=list(U.OPERADORES)), 'desde': N(), 'hasta': N(),
+                                        'nombre': S(), 'guarda': S(description='Guarda del unico operando'),
+                                        'operandos': OPERANDOS}, ['operador', 'desde', 'hasta'])},
+           'notas': {'type': 'array', 'description': 'Notas junto a un mensaje: se deja su hueco antes (o despues) de '
+                                                    'ese mensaje y se ponen a su izquierda. Una nota con el mismo texto '
+                                                    'que ya estaba se reemplaza',
+                     'items': obj({'texto': S(), 'antes': N(description='Numero de mensaje'),
+                                   'despues': N(description='Numero de mensaje'), 'ancho': N()}, ['texto'])},
            'metodos': S(enum=list(M.METODOS_OOSE), description='Que metodos admite la revision OOSE de la respuesta: '
                                                               'ninguno (default), control_getset o control_entidad, '
                                                               'como en mdj_validar'),
@@ -1016,7 +1178,11 @@ def t_nota(a):
       rw('Generar secuencia', destructive=True))
 def t_sec_generar(a):
     doc = M.Doc(a['archivo'])
-    info = M.generar_secuencia(doc, a['diagrama'], a['lifelines'], a['mensajes'], a.get('opciones'))
+    info = M.generar_secuencia(doc, a['diagrama'], a['lifelines'], a['mensajes'], a.get('opciones'),
+                               a.get('fragmentos'), a.get('notas'))
+    dg = doc.diagram(a['diagrama'])
+    info['fragmentos'] = [U.dibujar_fragmento(doc, dg, g['operador'], g['nombre'], g['izq'], g['arriba'], g['der'],
+                                              g['abajo'], g['operandos'])['fragmento'] for g in info.pop('_fragmentos')]
     oose = M.reglas_oose(doc, a.get('metodos') or 'ninguno')  # antes de guardar: si fallara, no debe quedar un archivo escrito con respuesta de error
     try:
         flujo = CO.revisar_flujo(doc, a['diagrama'])
