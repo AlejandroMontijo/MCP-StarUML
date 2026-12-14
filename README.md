@@ -60,6 +60,8 @@ En la columna **Tipo**:
 - **agrega**: solo agrega al modelo.
 - **cambia**: puede reemplazar o quitar algo que ya existe, o sobrescribir un archivo.
 
+Un elemento o diagrama se indica por id o por nombre. Si el nombre se repite, con `Tipo:Nombre` (`UMLClass:Cliente`) o con la ruta de sus carpetas (`Diseño/CU-01`, `Analisis/CU-01/cu_1`): así se distinguen las carpetas de análisis y de diseño de un caso de uso, que se llaman igual.
+
 ### Consultar y validar
 
 | Herramienta | Tipo | Qué hace |

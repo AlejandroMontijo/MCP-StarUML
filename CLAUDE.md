@@ -376,6 +376,21 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
   estos cambios);
   `test_modelo_de_ejemplo_sin_problemas_y_no_escribe` ya no espera el aviso de navegación del control a la pantalla.
 
+## 3n. Pruebas de todo el MCP (2026-12-14)
+
+- Escenario nuevo (rentar películas: dos actores, un loop, cuatro alternos y carpetas de Análisis y Diseño) por las
+  herramientas: sin falsos positivos y las seis reglas del curso se marcan (opt en el básico, alt/else en un alterno,
+  alterno desde el paso 1, pantalla sin abrir, paquete repetido, carpeta del caso de uso que falta en Diseño).
+- Las carpetas de análisis y de diseño de un caso de uso se llaman igual, y `dentro_de`/`paquete` por nombre daban
+  "es ambiguo" con solo ids y un `Tipo:Nombre` que no sirve (los dos son UMLPackage). `Doc.find` y `Doc.diagram`
+  aceptan la ruta con sus carpetas (`Diseño/CU-01`, también con espacios alrededor de `/`; `_por_ruta`, solo si el
+  nombre tal cual no existe) y el error de ambiguo dice dónde está cada uno y propone la ruta (`opciones`, `ruta_corta`).
+- Un alterno que empieza con un paso que no está en el básico (el usuario cancela) en una pantalla que el básico abre
+  pedía "si es la pantalla de entrada, pon una nota... si no, falta el mensaje del control": ahora dice qué mensaje del
+  básico la abre y pide la nota del paso de donde sale.
+- `tipo_de_flujo` normaliza a NFC: "básico" con el acento aparte (macOS) no se reconocía como flujo básico.
+- Lo cubre `tests/test_rutas_y_alternos.py` (fallan sin estos cambios).
+
 ## 4. Convenciones y Reglas Inquebrantables
 
 1. **Reglas de Git:**
