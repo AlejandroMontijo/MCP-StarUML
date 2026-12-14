@@ -525,3 +525,29 @@ def test_vista_opciones_muestra_las_operaciones_de_una_entidad(vacio):
     assert 'containerView' not in cajas['LineaPedido'] and 'containedViews' not in cajas['Pedido']
     assert ids_integros(vacio)
     assert 'requiere diagrama' in tool('mdj_vista_opciones', archivo=vacio, elementos=['Pedido'], dentro='Cliente')['error']
+
+
+def test_robustez_con_metodos_se_acomoda_con_ellos(vacio):
+    ok(tool('mdj_clase_crear', archivo=vacio, paquete='Analisis', nombre='Pedido', estereotipo='entity'))
+    ok(tool('mdj_clase_crear', archivo=vacio, paquete='Analisis', nombre='ControlPedido', estereotipo='control'))
+    ok(tool('mdj_operaciones', archivo=vacio, clase='Pedido',
+            operaciones=['+guardarPedidoConTodosSusDatos(cliente: Cliente, lineas: LineaPedido[*])', '+consultarPedido()']))
+    ok(tool('mdj_operaciones', archivo=vacio, clase='ControlPedido', operaciones=['+registrarPedido()']))
+    dg = _diagrama(vacio)
+    r = ok(tool('mdj_robustez_generar', archivo=vacio, diagrama=dg, paquete='Analisis', mostrar_operaciones=True,
+                metodos='control_entidad', **_caso()))
+    assert r['lineas_que_cruzan_cajas'] == []
+    doc = M.Doc(vacio)
+    cajas = _cajas(doc, doc.diagram('Analisis'))
+    for n in ('Pedido', 'ControlPedido'):
+        v, c = cajas[n], doc.find('UMLClass:' + n)
+        assert M.muestra_compartimentos(v)[1] and v['height'] == M.alto_minimo_vista(v, c)
+    # la caja es tan ancha como su metodo mas largo y no se encima con ninguna otra
+    assert cajas['Pedido']['width'] >= M.ancho13('+guardarPedidoConTodosSusDatos(cliente: Cliente, lineas: LineaPedido[*])') - 10
+    lista = list(cajas.values())
+    for i, a in enumerate(lista):
+        for b in lista[i + 1:]:
+            assert not (a['left'] < b['left'] + b['width'] and b['left'] < a['left'] + a['width'] and
+                        a['top'] < b['top'] + b['height'] and b['top'] < a['top'] + a['height'])
+    # Cliente no tiene metodos: sigue sin compartimento de operaciones
+    assert not M.muestra_compartimentos(cajas['Cliente'])[1]

@@ -431,6 +431,22 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
     suppressOperations, showOperationSignature, stereotypeDisplay y containerView solo en el dibujo);
     `mdj_asociacion_crear` acepta casos de uso y nombre.
   - Lo cubren `tests/test_secuencias_completas.py`, y nuevas pruebas en `test_desde_cero.py` y `test_robustez.py`.
+- Tercera vuelta (la segunda reconstrucción ya deja el modelo y las 11 secuencias iguales al original; lo que quedaba
+  era del dibujo):
+  - `vista_nueva` copiaba con la plantilla su `containerView`: vistas metidas en un paquete de otro diagrama (las 6 de
+    Vistas del CU-02 original traen ese defecto, hecho por este mismo error). Ahora la copia no lo lleva.
+  - Alto de cajas sin ícono (`alto_vista`): nombre 25, más 15 si muestra el estereotipo arriba (label con estereotipo
+    o interfaz), más sus compartimentos. Antes se usaba la fórmula de íconos y quedaban 25-40 px de más.
+  - Fragmentos: si la lifeline de la izquierda solo llama y recibe respuestas dentro, el fragmento empieza a la
+    derecha de su activación (+12 por nivel) y se separan las lifelines para que la etiqueta no cruce el borde; antes
+    las guardas quedaban sobre la línea de vida o la activación. La guarda queda a 36 px del mensaje (cabecera 56,
+    separador 40): se encimaba con la etiqueta.
+  - Notas de `notas`: 13 px por renglón y 24 de margen (StarUML 8 dibuja Arial 11 más grande y el texto se salía) y
+    se corren a la derecha de las activaciones que taparían.
+  - `throws` acepta ruta o `Tipo:Nombre`; un mensaje sin argumentos no guarda `arguments`; `mdj_robustez_generar`
+    con `mostrar_operaciones` mide y acomoda con los métodos.
+  - Pendiente: `mdj_vista_agregar` no respeta el primer tramo de una línea (90 en el CU-02); los tipos escritos que
+    son una clase del modelo quedan como referencia (el original los guarda como texto: a propósito).
 
 ## 4. Convenciones y Reglas Inquebrantables
 

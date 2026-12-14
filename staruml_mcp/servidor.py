@@ -758,6 +758,8 @@ def t_diagrama_generar(a):
            'metodos': S(enum=list(M.METODOS_OOSE), description='Que metodos admite la revision OOSE de la respuesta: '
                                                               'ninguno (default), control_getset o control_entidad, '
                                                               'como en mdj_validar'),
+           'mostrar_operaciones': B(description='El control y las entidades con metodos los muestran; las cajas se '
+                                                 'miden y se acomodan con ellos'),
            'salida': SALIDA, 'forzar': FORZAR},
           ['archivo', 'diagrama', 'paquete', 'actores', 'pantallas', 'control', 'entidades']),
       rw('Generar robustez', destructive=True))  # reemplaza atributos y documentacion de lo que reusa
@@ -765,7 +767,7 @@ def t_robustez_generar(a):
     doc = M.Doc(a['archivo'])
     r = RB.generar_robustez(doc, a['diagrama'], a['paquete'], a['actores'], a['pantallas'], a['control'],
                             a['entidades'], a.get('asociaciones') or [], bool(a.get('lineas_control')),
-                            a.get('generalizaciones') or [])
+                            a.get('generalizaciones') or [], bool(a.get('mostrar_operaciones')))
     r['oose'] = M.reglas_oose(doc, a.get('metodos') or 'ninguno')
     return escribir(doc, a, r)
 

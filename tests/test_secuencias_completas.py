@@ -236,3 +236,61 @@ def test_secuencia_en_un_subsistema_y_otra_en_la_colaboracion_que_ya_existe(tmp_
     assert [a['name'] for a in colab['attributes']] == ['f', 'i', 'g', 't']
     v = ok(tool('mdj_validar', archivo=p))
     assert (v['n_duplicados'], v['n_colgantes'], v['n_parent_mismatch'], v['metamodelo']) == (0, 0, 0, [])
+
+
+def _centros(doc):
+    out = {}
+    for v in _vistas(doc, 'UMLSeqLifelineView'):
+        tipo = doc.ids[doc.ids[doc.ids[v['model']['$ref']]['represent']['$ref']]['type']['$ref']]
+        out[tipo['name']] = v['left'] + v['width'] / 2
+    return out
+
+
+def test_fragmento_empieza_a_la_derecha_de_quien_solo_llama(tmp_path):
+    p = _modelo(tmp_path)
+    loop = {'operador': 'loop', 'desde': 3, 'hasta': 4, 'guarda': 'por cada detalle'}
+    _generar(p, fragmentos=[ALT, loop])
+    doc = M.Doc(p)
+    g = _centros(doc)['GestorMantenimiento']
+    caja = {doc.ids[v['model']['$ref']]['interactionOperator']: v for v in _vistas(doc, 'UMLCombinedFragmentView')}
+    # el gestor solo llama y recibe respuestas dentro del alt: la cabecera y las guardas no quedan sobre su activacion
+    assert g + 7 < caja['alt']['left'] < caja['loop']['left'] - 10
+    # y aun asi cada mensaje queda en su operando
+    it = M.interaction_of(doc, doc.diagram('Registrar'))
+    _, ubic = CO._fragmentos(doc.diagram('Registrar'), it)
+    fr = doc.ids[caja['alt']['model']['$ref']]
+    assert [ubic[m['_id']].get(fr['_id']) for m in it['messages'][2:6]] == \
+        [fr['operands'][0]['_id']] * 2 + [fr['operands'][1]['_id']] * 2
+    # la guarda queda arriba de la etiqueta del primer mensaje
+    ys = _y_de(doc)
+    ops = doc.ids[caja['loop']['operandCompartment']['$ref']]['subViews']
+    assert ops[0]['top'] + 13 + 3 <= ys[2] - 16
+
+
+def test_nota_no_tapa_una_activacion(tmp_path):
+    p = _modelo(tmp_path)
+    texto = 'Una nota larga que cruzaria varias lifelines si se pusiera junto al mensaje sin revisar nada'
+    _generar(p, notas=[{'texto': texto, 'antes': 3, 'ancho': 300}])
+    doc = M.Doc(p)
+    n = next(v for v in _vistas(doc, 'UMLNoteView') if v['text'] == texto)
+    for v in _vistas(doc, 'UMLSeqMessageView'):
+        a = doc.ids[v['activation']['$ref']]
+        if a.get('visible') is False:
+            continue
+        assert not (a['left'] < n['left'] + n['width'] and a['left'] + a['width'] > n['left'] and
+                    a['top'] < n['top'] + n['height'] and a['top'] + a['height'] > n['top']), v['_id']
+    # cabe en el marco
+    marco = _vistas(doc, 'UMLFrameView')
+    if marco:
+        assert n['left'] + n['width'] <= marco[0]['left'] + marco[0]['width']
+    # alto con margen: 13 px por renglon
+    assert n['height'] >= M.lineas_nota(texto, 300 - 24) * 13 + 16
+
+
+def test_mensaje_sin_argumentos_no_guarda_arguments(tmp_path):
+    p = _modelo(tmp_path)
+    ms = MS[:2] + [{'de': 'g', 'a': 'g', 'nombre': 'revisar()'}] + MS[6:]
+    ok(tool('mdj_secuencia_generar', archivo=p, diagrama='Registrar', lifelines=LL, mensajes=ms))
+    doc = M.Doc(p)
+    m = M.interaction_of(doc, doc.diagram('Registrar'))['messages'][2]
+    assert doc.ids[m['signature']['$ref']]['name'] == 'revisar' and 'arguments' not in m

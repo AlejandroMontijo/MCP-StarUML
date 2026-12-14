@@ -238,3 +238,39 @@ def test_asociacion_de_un_actor_con_su_caso_de_uso_y_con_nombre(tmp_path):
     assert nombre['text'] == 'registra' and 'visible' not in nombre
     v = ok(tool('mdj_validar', archivo=p))
     assert (v['n_colgantes'], v['metamodelo']) == (0, [])
+
+
+def test_vista_copiada_no_queda_dentro_de_un_paquete_de_otro_diagrama_y_mide_lo_de_su_notacion(tmp_path):
+    p = nuevo(tmp_path)
+    ok(tool('mdj_paquete_crear', archivo=p, nombre='Negocio', dentro_de='Model'))
+    ok(tool('mdj_clase_crear', archivo=p, paquete='Negocio', nombre='EquipoBO', atributos=['-id: Long']))
+    ok(tool('mdj_clase_crear', archivo=p, paquete='Negocio', nombre='TrabajoBO', atributos=['-id: Long', '-fecha: Date']))
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='clases', nombre='Arquitectura', dentro_de='Model'))
+    ok(tool('mdj_vista_agregar', archivo=p, diagrama='Arquitectura', elemento='Negocio', x=20, y=20))
+    ok(tool('mdj_vista_agregar', archivo=p, diagrama='Arquitectura', elemento='EquipoBO', x=40, y=60))
+    ok(tool('mdj_vista_opciones', archivo=p, elementos=['EquipoBO'], diagrama='Arquitectura', dentro='Negocio'))
+    ok(tool('mdj_diagrama_crear', archivo=p, tipo='clases', nombre='Detalle', dentro_de='Model'))
+    ok(tool('mdj_vista_agregar', archivo=p, diagrama='Detalle', elemento='TrabajoBO', x=40, y=60))
+    doc = M.Doc(p)
+    v = doc.view_in(doc.diagram('Detalle'), 'TrabajoBO')
+    assert 'containerView' not in v and 'containedViews' not in v
+    # sin icono: nombre (25) y atributos (2 renglones); sin los 40 del icono
+    assert v.get('stereotypeDisplay', 'label') != 'icon'
+    assert v['height'] == M.alto_vista(doc, v, doc.find('UMLClass:TrabajoBO')) == 25 + 15 * 2 + 8 + (
+        0 if v.get('suppressOperations') else 10)
+    assert ok(tool('mdj_validar', archivo=p))['n_colgantes'] == 0
+
+
+def test_throws_con_ruta_de_la_excepcion(tmp_path):
+    p = nuevo(tmp_path)
+    for pk in ('Excepciones', 'Otras'):
+        ok(tool('mdj_paquete_crear', archivo=p, nombre=pk, dentro_de='Model'))
+        ok(tool('mdj_clase_crear', archivo=p, paquete=pk, nombre='NegocioException'))
+    ok(tool('mdj_clase_crear', archivo=p, paquete='Model', nombre='TrabajoBO'))
+    ok(tool('mdj_operaciones', archivo=p, clase='TrabajoBO',
+            operaciones=['+guardar() throws Excepciones/NegocioException']))
+    doc = M.Doc(p)
+    exc = doc.find('UMLClass:TrabajoBO')['operations'][0]['raisedExceptions'][0]['$ref']
+    assert doc.name_of(doc.parent[exc]) == 'Excepciones'
+    e = tool('mdj_operaciones', archivo=p, clase='TrabajoBO', operaciones=['+guardar() throws NegocioException'])
+    assert 'NegocioException' in e['error'] and 'Excepciones' in e['error']

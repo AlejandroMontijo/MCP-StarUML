@@ -1671,6 +1671,20 @@ def alto_minimo_vista(v, cls):
         (alto_compartimento(len(cls.get('operations', []))) if operaciones else 0)
 
 
+def alto_vista(doc, v, cls):
+    """Alto con que StarUML dibuja la vista de una clase en su notacion: con icono, alto_minimo_vista; sin icono, el
+    nombre (25, mas un renglon de 15 si muestra el estereotipo arriba: notacion label con estereotipo o interfaz) y
+    los compartimentos que muestra."""
+    if v.get('stereotypeDisplay') == 'icon':
+        return alto_minimo_vista(v, cls)
+    atributos, operaciones = muestra_compartimentos(v)
+    estereotipo = v.get('stereotypeDisplay', 'label') == 'label' and (
+        bool(cls.get('stereotype')) or v.get('_type') == 'UMLInterfaceView')
+    return NOMBRE_ICONO + (15 if estereotipo else 0) + \
+        (alto_compartimento(len(cls.get('attributes', []))) if atributos else 0) + \
+        (alto_compartimento(len(cls.get('operations', []))) if operaciones else 0)
+
+
 def renglones_vista(doc, v, cls):
     """Textos de los atributos y las operaciones que muestra la vista de una clase (para medir su ancho)."""
     atributos, operaciones = muestra_compartimentos(v)
@@ -1743,9 +1757,10 @@ def opciones_vista(doc, v, mostrar_atributos=None, mostrar_operaciones=None, fir
     cls = doc.ids.get((v.get('model') or {}).get('$ref')) or {}
     if notacion is not None and notacion not in NOTACIONES:
         raise MdjError(f'notacion: {", ".join(NOTACIONES)}')
-    icono = v.get('stereotypeDisplay') == 'icon'
-    justo = isinstance(v.get('height'), (int, float)) and abs(v['height'] - alto_minimo_vista(v, cls) +
-                                                             (0 if icono else ICONO)) < 1
+    # si la caja tiene el alto justo (el de StarUML o el que le daba antes el MCP con la formula de iconos) se ajusta;
+    # si alguien la agrando, solo crece
+    justo = bool(cls) and isinstance(v.get('height'), (int, float)) and any(
+        abs(v['height'] - h) < 1 for h in (alto_vista(doc, v, cls), alto_minimo_vista(v, cls)))
     cambios = {}
     for clave, valor in (('suppressAttributes', None if mostrar_atributos is None else not mostrar_atributos),
                          ('suppressOperations', None if mostrar_operaciones is None else not mostrar_operaciones),
@@ -1765,7 +1780,7 @@ def opciones_vista(doc, v, mostrar_atributos=None, mostrar_operaciones=None, fir
             rehacer_atributos_vista(doc, v, cls, conservar_alto=True)
         rehacer_operaciones_vista(doc, v, cls)
     if cls and isinstance(v.get('height'), (int, float)):
-        minimo = alto_minimo_vista(v, cls) - (0 if v.get('stereotypeDisplay') == 'icon' else ICONO)
+        minimo = alto_vista(doc, v, cls)
         nuevo = minimo if justo else max(v['height'], minimo)
         if nuevo != v['height']:
             cambios['height'] = v['height'] = nuevo
@@ -1954,8 +1969,11 @@ def set_operaciones(doc, cls, textos, exacto=True):
             refs = []
             for n in nombres:
                 r = tipo_de_texto(doc, n)
-                if not isinstance(r, dict):
-                    raise MdjError(f'La excepcion "{n}" (throws) no es una clase del modelo: creala antes')
+                if not isinstance(r, dict):  # ruta, Tipo:Nombre, id o un nombre repetido
+                    try:
+                        r = ref(doc.find(n, types=('UMLClass', 'UMLInterface'))['_id'])
+                    except MdjError as e:
+                        raise MdjError(f'La excepcion "{n}" (throws): {e}') from None
                 refs.append(r)
         excepciones.append(refs)
     claves = [_firma_clave(i) for i in infos]
@@ -2211,6 +2229,10 @@ def vista_nueva(doc, dg, el, x, y, ancho=None, alto=None):
     if plantilla:
         v, o = plantilla
         nv = _clonar(doc, v, {o['_id']: el['_id']})
+        # la plantilla puede estar dentro de un paquete de su diagrama: la copia no (apuntaria a una vista de otro
+        # diagrama, o metida en un paquete que no la contiene)
+        nv.pop('containerView', None)
+        nv.pop('containedViews', None)
         # los renglones de atributos y operaciones son de la otra clase: se rehacen con los de el
         for s in nv.get('subViews', []):
             if s['_type'] in ('UMLAttributeCompartmentView', 'UMLOperationCompartmentView') and 'subViews' in s:
@@ -2269,7 +2291,7 @@ def vista_nueva(doc, dg, el, x, y, ancho=None, alto=None):
         nv['height'] = alto
     elif nv['_type'] != 'UMLActorView':
         # el de la plantilla es el de otra clase, con mas o menos renglones
-        nv['height'] = alto_minimo_vista(nv, el)
+        nv['height'] = alto_vista(doc, nv, el)
     return nv
 
 
@@ -2622,12 +2644,14 @@ def ligar_mensaje(doc, m, tipo):
     if not cands:
         return None
     m['signature'] = ref(cands[0]['_id'])
-    m['arguments'] = args
+    if args:  # sin argumentos StarUML no guarda el campo
+        m['arguments'] = args
     return cands[0]
 
 
-CABECERA_FRAGMENTO = 50  # alto que deja un fragmento arriba de su primer mensaje: pestana del operador y guarda
-SEPARADOR_OPERANDO = 34  # espacio extra antes del primer mensaje de otro operando (else): linea punteada y guarda
+CABECERA_FRAGMENTO = 56  # alto que deja un fragmento arriba de su primer mensaje: pestana del operador y guarda
+SEPARADOR_OPERANDO = 40  # espacio extra antes del primer mensaje de otro operando (else): linea punteada y guarda
+GUARDA = 36  # de la linea de un operando a su primer mensaje: el renglon de la guarda y la etiqueta del mensaje
 FIN_FRAGMENTO = 24  # espacio extra despues del ultimo mensaje de un fragmento
 
 
@@ -2778,6 +2802,17 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
 
     # posicion horizontal: la etiqueta mas larga entre dos lifelines no debe pisar las activaciones
     orden = {c: i for i, c in enumerate(claves)}
+    # en un fragmento cuya lifeline de la izquierda solo llama, el fragmento empieza a la derecha de ella: sus
+    # mensajes necesitan ese ancho de mas para que la etiqueta no cruce el borde del fragmento
+    holgura = [0] * len(mensajes)
+    for f in frags:
+        rango = range(f['desde'] - 1, f['hasta'])
+        izquierda = min((mensajes[k]['de'] for k in rango), key=lambda c: orden[c])
+        if orden[izquierda] <= min(orden[mensajes[k]['a']] for k in rango) and \
+                not any(mensajes[k]['a'] == izquierda and not mensajes[k].get('reply') for k in rango):
+            for k in rango:
+                if izquierda in (mensajes[k]['de'], mensajes[k]['a']):
+                    holgura[k] = max(holgura[k], 2 * (19 + 12 * f['dentro']))
     minimo = {}
     for k, m in enumerate(mensajes):
         i, j = sorted((orden[m['de']], orden[m['a']]))
@@ -2788,7 +2823,7 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
             anidada = (previo is not None and previo['de'] == previo['a'] == m['de'] and orden[m['a']] > orden[m['de']])
             extra = max(0, 44 - op['margen_etiqueta']) if anidada else 0
             minimo[(i, j)] = max(minimo.get((i, j), 0),
-                                 ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'] + extra)
+                                 ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'] + extra + holgura[k])
         elif i + 1 < len(claves):
             minimo[(i, i + 1)] = max(minimo.get((i, i + 1), 0),
                                      AUTO_ETIQUETA + 14 + ancho13(f'{k + 1} : {m["nombre"]}') + op['margen_etiqueta'])
@@ -2839,10 +2874,11 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
     for x in notas:
         ancho = x['ancho'] or max(120, min(320, round(ancho13(x['texto']) * 11 / 13) + 30))
         x['ancho'] = ancho
-        alto_nota.append(lineas_nota(x['texto'], ancho - 10) * 11 + 15)
+        # StarUML 8 dibuja Arial 11 algo mas ancho y alto que la tabla: con 11 px por renglon el texto se salia
+        alto_nota.append(lineas_nota(x['texto'], ancho - 24) * 13 + 16)
     hueco_nota = [0] * (n_msg + 1)
     for x, h in zip(notas, alto_nota):
-        hueco_nota[x['antes']] += h + 12
+        hueco_nota[x['antes']] += h + 34  # deja libre la etiqueta de una respuesta que va debajo de su linea
     fijo = [cab[k] + sep[k] + cierre[k] + hueco_nota[k] for k in range(n_msg)]
 
     def armar():
@@ -2954,7 +2990,7 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
 
     def tope(k, dentro_de=None):
         """y de la cabecera mas alta que empieza en el mensaje k (sin contar las de afuera de dentro_de)."""
-        return ys[k] - 30 - CABECERA_FRAGMENTO * empiezan(k, dentro_de)
+        return ys[k] - GUARDA - CABECERA_FRAGMENTO * empiezan(k, dentro_de)
 
     def extension(k):
         o, t, nom, rep, y = plan[k]
@@ -2966,9 +3002,18 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
     geo = {}
     for i in sorted(range(len(frags)), key=lambda i: -frags[i]['dentro']):
         f = frags[i]
-        ext = [extension(k) for k in range(f['desde'] - 1, f['hasta'])]
+        rango = range(f['desde'] - 1, f['hasta'])
+        ext = [extension(k) for k in rango]
         margen = 14 + 14 * f['niveles']
         izq, der = min(a for a, _ in ext) - margen, max(b for _, b in ext) + margen
+        # la lifeline de la izquierda que solo llama y recibe respuestas (nadie la llama dentro): el fragmento empieza
+        # a la derecha de su activacion, asi la cabecera y las guardas no quedan sobre su linea de vida
+        izquierda = min((plan[k][0] for k in rango), key=lambda c: centro_ll[c])
+        if centro_ll[izquierda] <= min(centro_ll[plan[k][1]] for k in rango) and \
+                not any(plan[k][1] == izquierda and not plan[k][3] for k in rango):
+            otras_x = [min(caja_etiqueta(k, *plan[k][:3], plan[k][4])[0],
+                           *(centro_ll[c] - 7 for c in plan[k][:2] if c != izquierda)) for k in rango]
+            izq = max(izq, min(centro_ll[izquierda] + 13 + 12 * f['dentro'], min(otras_x) - 6))
         for g in f['contiene']:
             gi = geo[next(j for j, x in enumerate(frags) if x is g)]
             izq, der = min(izq, gi['izq'] - 12), max(der, gi['der'] + 12)
@@ -3103,25 +3148,42 @@ def generar_secuencia(doc, diagrama, lifelines, mensajes, opciones=None, fragmen
     vistas += otras
     inter['messages'] = nuevos
     dg['ownedViews'] = vistas
+    cajas_act, notas_puestas = [], []
+    for k, hh in alto.items():
+        o_, t_, y_ = plan[k][0], plan[k][1], plan[k][4]
+        if o_ == t_:
+            _, izq_, arriba_ = geometria_auto(k, centro_ll[t_], y_)
+            cajas_act.append((izq_, arriba_, izq_ + 14, arriba_ + hh))
+        elif not plan[k][3]:
+            cajas_act.append((centro_ll[t_] - 7, y_, centro_ll[t_] + 7, y_ + hh))
+
+    def _x_nota(x0, y0, ancho, h):
+        """Primer lugar desde x0, hacia la derecha, donde la nota no tapa ninguna activacion."""
+        cruzan = sorted(c for c in cajas_act if c[1] < y0 + h + 4 and c[3] > y0 - 4)
+        x = x0
+        for a, _, b, _ in cruzan:
+            if a - 6 < x + ancho and b + 6 > x:
+                x = b + 8
+        return round(x)
     for x, h in zip(notas, alto_nota):
         k = x['antes']
         if k < n_msg:
             o, t = plan[k][0], plan[k][1]
-            antes = sum(hh + 12 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) > notas.index(x))
+            antes = sum(hh + 34 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) > notas.index(x))
             hay = empiezan(k) or sep[k]
-            base = (ys[k] - 30 - CABECERA_FRAGMENTO * empiezan(k) - (4 if sep[k] else 0)) if hay else ys[k] - 20
+            base = (ys[k] - GUARDA - CABECERA_FRAGMENTO * empiezan(k) - (4 if sep[k] else 0)) if hay else ys[k] - 20
             y_nota = base - 8 - antes - h
         else:
             o, t = plan[-1][0], plan[-1][1]
-            antes = sum(hh + 12 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) < notas.index(x))
+            antes = sum(hh + 34 for xx, hh in zip(notas, alto_nota) if xx['antes'] == k and notas.index(xx) < notas.index(x))
             y_nota = ys[-1] + 30 + cierre[n_msg] + antes
-        nota(doc, dg, x['texto'], min(centro_ll[o], centro_ll[t]) + 15, round(y_nota), x['ancho'], h)
+        notas_puestas.append(nota(doc, dg, x['texto'], _x_nota(min(centro_ll[o], centro_ll[t]) + 15, y_nota, x['ancho'], h), round(y_nota),
+             x['ancho'], h))
     derecha = max(centro_ll[c] + ancho_ll[c] - ancho_ll[c] // 2 for c in claves)
     derecha = max([derecha] + [round(caja_etiqueta(k, o, t, nom, y)[1]) if o == t else
                                round((centro_ll[o] + centro_ll[t]) / 2 + ancho13(f'{k + 1} : {nom}') / 2)
                                for k, (o, t, nom, rep, y) in enumerate(plan)] + [g['der'] for g in geo.values()] +
-                   [min(centro_ll[plan[min(x['antes'], n_msg - 1)][0]], centro_ll[plan[min(x['antes'], n_msg - 1)][1]]) + 15
-                    + x['ancho'] for x in notas])
+                   [v['left'] + v['width'] for v in notas_puestas])
     for fr in frames:
         fr['left'] = 8; fr['top'] = 10; fr['width'] = derecha + 28 - 8; fr['height'] = fin + 26 - 10
         for s in fr.get('subViews', []):

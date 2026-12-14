@@ -702,7 +702,7 @@ def _revisar(vistas, notas, lineas):
 # ---------------------------------------------------------------------------
 
 def generar_robustez(doc, diagrama, paquete, actores, pantallas, control, entidades, asociaciones=(),
-                     lineas_control=False, generalizaciones=()):
+                     lineas_control=False, generalizaciones=(), mostrar_operaciones=False):
     """actores: [{nombre, documentacion?, pantallas?, secundario?}]  (pantallas: las que usa, default todas;
                secundario: actor externo al que el sistema le avisa, la flecha va de la pantalla hacia el)
     pantallas: [{nombre, documentacion?, nota?}] de arriba abajo; nota: texto de una nota debajo de la pantalla
@@ -714,6 +714,7 @@ def generar_robustez(doc, diagrama, paquete, actores, pantallas, control, entida
                navegable 'hacia' por defecto (flecha de desde a hasta); el extremo que navega queda arriba.
                desde == hasta es una asociacion reflexiva.
     generalizaciones: [{hijo, padre}] entre entidades (el padre queda arriba).
+    mostrar_operaciones: el control y las entidades con metodos los muestran (y se miden y acomodan con ellos).
     Reusa los elementos del paquete (un actor, tambien de otro paquete si es el unico con ese nombre) y las
     asociaciones que ya existan entre ellos (no los duplica). Una asociacion reusada se dibuja como esta en el modelo:
     solo cambia lo que se pide de forma explicita y es distinto (multiplicidad o rol no vacios, navegable); lo que no
@@ -777,6 +778,8 @@ def generar_robustez(doc, diagrama, paquete, actores, pantallas, control, entida
     vistas = {}
     for n in pant_nombres + [ctrl] + ent_nombres:
         vistas[n] = M.vista_nueva(doc, dg, els[n], 0, 0)
+        if mostrar_operaciones and n not in pant_nombres and els[n].get('operations'):
+            M.opciones_vista(doc, vistas[n], mostrar_operaciones=True)
         tam[n] = (_ancho(n, M.renglones_vista(doc, vistas[n], els[n])), M.alto_minimo_vista(vistas[n], els[n]))
 
     # modelo de dominio: arriba queda el extremo que navega (hasta si navegable es 'desde') y, entre una entidad y la
