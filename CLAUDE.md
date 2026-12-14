@@ -39,6 +39,9 @@ MCP StarUML/
 ├── tests/                 # Pruebas pytest con modelos .mdj sintéticos (apoyo.py arma los modelos; conftest.py los aísla)
 ├── .github/workflows/     # CI: ruff y pytest en macOS, Linux y Windows con Python 3.9 y 3.12 en cada push y PR
 ├── README.md              # Uso: instalación, herramientas, seguridad, variables de entorno
+├── CHANGELOG.md           # Cambios por versión (anotar lo nuevo en "Sin publicar")
+├── CONTRIBUTING.md        # Guía para contribuir; .github/ trae además plantillas de issues y PR
+├── LICENSE                # MIT
 ├── CLAUDE.md              # Este archivo
 └── .gitignore             # Ignora scratch/, pruebas/, respaldos/, salidas/, referencias/ y .pytest_cache/
 ```
@@ -381,9 +384,10 @@ Comparando el modelo que dejó el MCP (7 dic) con el que el dueño corrigió a m
 1. **Reglas de Git:**
    - Mensajes de commit claros, concisos y sin mencionar herramientas externas no relacionadas.
    - **Claude no figura como autor ni coautor:** nada de líneas `Co-Authored-By` ni `Claude-Session` en los commits; el autor es el dueño del repositorio.
-   - Mantener `pruebas/`, `respaldos/` y `salidas/` fuera del control de versiones. `tests/` sí se versiona, solo con modelos sintéticos y genéricos; no hay CI (decisión del dueño, 2026-10-11).
+   - Mantener `pruebas/`, `respaldos/` y `salidas/` fuera del control de versiones. `tests/` sí se versiona, solo con modelos sintéticos y genéricos; el CI de `.github/workflows/pruebas.yml` la corre en cada push y PR.
    - Todo cambio de comportamiento lleva su prueba en `tests/` y la suite completa debe pasar antes del PR.
    - Los cambios entran por pull request a `main`; si cambia una herramienta, se actualiza su fila del README.
+   - Cada cambio visible se anota en `CHANGELOG.md`, sección *Sin publicar*.
 2. **Seguridad en `.mdj`:**
    - Antes de escribir en un `.mdj`, verificar que StarUML no esté corriendo con ese archivo abierto para evitar que sobreescriba cambios (usar `forzar: true` solo si se sabe seguro).
    - Siempre respaldar antes de guardar (`doc.save(backup=True)`).

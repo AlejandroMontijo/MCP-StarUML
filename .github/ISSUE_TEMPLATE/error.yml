@@ -1,0 +1,32 @@
+name: Reportar un error
+description: Algo no funciona como dice el README.
+labels: [bug]
+body:
+  - type: input
+    id: herramienta
+    attributes:
+      label: Herramienta
+      description: La herramienta del MCP que falló.
+      placeholder: mdj_secuencia_generar
+    validations:
+      required: true
+  - type: textarea
+    id: que_paso
+    attributes:
+      label: Qué pasó
+      description: Los argumentos que usaste, lo que esperabas y lo que respondió el MCP.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducir
+    attributes:
+      label: Cómo reproducirlo
+      description: Pasos o un .mdj mínimo (sin información privada).
+  - type: input
+    id: entorno
+    attributes:
+      label: Entorno
+      description: Sistema operativo, versión de Python, de StarUML y del MCP (staruml_estado las reporta).
+      placeholder: macOS 15, Python 3.12, StarUML 8.1.0, MCP 2.3.0
+    validations:
+      required: true

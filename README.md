@@ -1,26 +1,61 @@
+<div align="center">
+
 # MCP StarUML
 
-Servidor MCP (Model Context Protocol) para leer, validar, editar, dibujar y exportar archivos `.mdj` de
-[StarUML](https://staruml.io) sin abrir la aplicación. Está hecho en Python, sin dependencias, y se comunica por
-JSON-RPC 2.0 sobre `stdio`.
+**Servidor MCP para leer, validar, editar, dibujar y exportar modelos de [StarUML](https://staruml.io) (`.mdj`) desde
+un asistente de IA, sin abrir la aplicación.**
 
-Con él se puede:
+[![Pruebas](https://github.com/AlejandroMontijo/MCP-StarUML/actions/workflows/pruebas.yml/badge.svg?branch=main)](https://github.com/AlejandroMontijo/MCP-StarUML/actions/workflows/pruebas.yml)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)
+![Sin dependencias](https://img.shields.io/badge/dependencias-ninguna-brightgreen)
+![StarUML 7 y 8](https://img.shields.io/badge/StarUML-7%20%7C%208-orange)
+![macOS, Linux y Windows](https://img.shields.io/badge/plataformas-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue)](LICENSE)
 
-- Consultar el modelo: diagramas, clases, atributos, métodos, asociaciones, mensajes de secuencia, estados y actividades.
-- Validar la integridad del archivo, las reglas de robustez (boundary, control, entity) y que las secuencias
-  cuadren con el modelo de clases.
-- Editar sin romper el archivo: clases, atributos, asociaciones, vistas, líneas, notas y documentación.
-- Crear y dibujar diagramas de los 28 tipos que trae StarUML (UML 2.5, SysML, BPMN, ERD, C4, diagrama de flujo, DFD) con
-  los símbolos de sus paletas.
-- Generar diagramas completos: secuencia, robustez y cualquier otro tipo a partir de listas de elementos y relaciones.
-- Exportar a SVG, PNG, JPEG o PDF con el CLI de StarUML y revisar el resultado (líneas que cruzan cajas, textos
-  encimados).
-- Pasar de código a diagrama y de diagrama a código (Java, Python, TypeScript/JavaScript, C#, Kotlin y Go), y comparar
-  los dos.
+[Inicio rápido](#inicio-rápido) ·
+[Herramientas](#herramientas) ·
+[Modo en vivo](#staruml-abierto-modo-en-vivo) ·
+[Ejemplos](#ejemplos) ·
+[Contribuir](CONTRIBUTING.md) ·
+[Cambios](CHANGELOG.md)
+
+</div>
+
+---
+
+Es un servidor [Model Context Protocol](https://modelcontextprotocol.io) escrito en Python puro: no instala nada, se
+comunica por JSON-RPC 2.0 sobre `stdio` y funciona con cualquier cliente MCP (Claude Code, Claude Desktop, Cursor,
+VS Code...). Trae **44 herramientas** para trabajar con el `.mdj` como lo haría una persona en StarUML, pero con
+respaldos, validación antes de guardar y revisiones que StarUML no hace.
+
+## Qué puede hacer
+
+| | |
+|---|---|
+| **Consultar** | Diagramas, clases, atributos, métodos, asociaciones, mensajes de secuencia, estados y actividades. |
+| **Validar** | Integridad del archivo, reglas de robustez (boundary, control, entity), flujos de análisis y que las secuencias cuadren con el modelo de clases. |
+| **Editar** | Clases, atributos, asociaciones, vistas, líneas, notas y documentación, sin romper el archivo. |
+| **Dibujar** | Los 28 tipos de diagrama de StarUML (UML 2.5, SysML, BPMN, ERD, C4, diagrama de flujo, DFD) con los símbolos de sus paletas, y diagramas completos de secuencia y de robustez a partir de listas. |
+| **Exportar** | SVG, PNG, JPEG o PDF con el CLI de StarUML, y revisión del resultado (líneas que cruzan cajas, textos encimados). |
+| **Código** | De código a diagrama y de diagrama a código en Java, Python, TypeScript/JavaScript, C#, Kotlin y Go, y comparación de los dos. |
+| **En vivo** | Con StarUML 8.1 abierto, ve lo que hay en pantalla, ejecuta scripts y recarga el archivo después de escribir. |
+
+## Contenido
+
+- [Requisitos](#requisitos)
+- [Inicio rápido](#inicio-rápido)
+- [Herramientas](#herramientas)
+- [Seguridad al escribir](#seguridad-al-escribir)
+- [Variables de entorno](#variables-de-entorno-opcionales)
+- [Ejemplos](#ejemplos)
+- [Estructura](#estructura)
+- [Pruebas](#pruebas)
+- [Regenerar las tablas desde StarUML](#regenerar-las-tablas-desde-staruml)
+- [Licencia](#licencia)
 
 ## Requisitos
 
-- **Python 3.9** o superior.
+- **Python 3.9** o superior. No hace falta instalar paquetes.
 - **StarUML** 7 u 8, para exportar y ver diagramas. Se busca en `STARUML_MCP_STARUML_BIN`, en las rutas de instalación
   de macOS (`~/Applications`, `/Applications`) y en un `.dmg` montado (`/Volumes/StarUML 8.1.0/StarUML.app`: la 8 se
   puede usar sin instalarla), Windows (`Program Files`, `%LOCALAPPDATA%\Programs`) y Linux (`/opt/StarUML`), y como
@@ -28,7 +63,7 @@ Con él se puede:
 - **Chrome, Chromium o Edge** (opcional), para convertir SVG a PNG y recortar zonas.
 - Funciona en macOS, Linux y Windows.
 
-## Instalación
+## Inicio rápido
 
 1. Descarga el repositorio:
 
@@ -36,7 +71,18 @@ Con él se puede:
    git clone https://github.com/AlejandroMontijo/MCP-StarUML.git
    ```
 
-2. Registra el servidor en tu cliente MCP. La mayoría usa un archivo de configuración con este formato:
+2. Registra el servidor en tu cliente MCP.
+
+   **Claude Code:**
+
+   ```bash
+   claude mcp add staruml -- python3 /ruta/a/MCP-StarUML/server.py
+   ```
+
+   Agrega `--scope project` para guardarlo en el `.mcp.json` del proyecto y compartirlo con quien use la misma
+   carpeta, o `--scope user` para tenerlo en todos tus proyectos.
+
+   **Claude Desktop y otros clientes** usan un archivo de configuración con este formato:
 
    ```json
    {
@@ -52,9 +98,12 @@ Con él se puede:
    En Windows usa `python` en lugar de `python3` y la ruta con `\\`. También se puede arrancar como módulo:
    `python3 -m staruml_mcp` desde la carpeta del repositorio.
 
+3. Comprueba que funciona pidiéndole al asistente algo como *"¿qué diagramas tiene `proyecto.mdj`?"* o llamando a
+   `staruml_estado`, que dice si encontró StarUML, Chrome y la carpeta de respaldos.
+
 ## Herramientas
 
-En la columna **Tipo**:
+Son 44, en seis grupos. En la columna **Tipo**:
 
 - **lectura**: no escribe nada.
 - **agrega**: solo agrega al modelo.
@@ -231,6 +280,9 @@ docs/
 herramientas/          Scripts para regenerar las tablas de datos/ desde un StarUML instalado
 tests/                 Pruebas (pytest): python3 -m pytest tests
 .github/workflows/     CI: ruff y pytest en macOS, Linux y Windows (Python 3.9 y 3.12)
+.github/ISSUE_TEMPLATE/ Plantillas de issues (error y mejora) y de pull request
+CHANGELOG.md           Cambios de cada versión
+CONTRIBUTING.md        Cómo preparar el entorno y proponer cambios
 ```
 
 ## Regenerar las tablas desde StarUML
@@ -243,3 +295,19 @@ python3 herramientas/generar_referencia.py      # StarUML dibuja cada símbolo d
 python3 herramientas/extraer_plantillas.py      # plantillas de vistas a partir de ese dibujo
 python3 herramientas/generar_catalogo.py        # vuelve a escribir docs/catalogo.md
 ```
+
+## Pruebas
+
+```bash
+python3 -m pip install pytest ruff
+ruff check --select F,E9 .
+python3 -m pytest tests -q
+```
+
+Las pruebas usan modelos `.mdj` sintéticos y no necesitan StarUML; las que sí lo necesitan se omiten si no está
+instalado. El CI las corre en cada push y pull request en macOS, Linux y Windows con Python 3.9 y 3.12. Para
+contribuir, lee [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licencia
+
+[MIT](LICENSE). StarUML es un producto de MKLabs; este proyecto no está afiliado a ellos.
