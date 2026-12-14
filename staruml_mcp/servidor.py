@@ -545,7 +545,8 @@ def t_respaldar(a):
 @tool('mdj_proyecto_crear', 'Crea un archivo .mdj nuevo como File > New de StarUML: el proyecto con un modelo "Model" y '
       'su diagrama de clases "Main" y, con perfil (default true), el perfil estandar de UML que StarUML agrega para '
       'boundary, control y entity. Con vistas_4_1 en lugar de "Model" crea los modelos Use Case View, Logical View, '
-      'Component View y Deployment View, cada uno con su diagrama. No sobrescribe un archivo que ya existe.',
+      'Component View y Deployment View (con sus diagramas, salvo Logical View). No '
+      'sobrescribe un archivo que ya existe.',
       obj({'archivo': ARCHIVO, 'nombre': S(description='Nombre del proyecto (default: el del archivo)'),
            'perfil': B(description='Agregar el perfil estandar (default true)'),
            'vistas_4_1': B(description='Modelos de las vistas 4+1 en lugar de "Model" (default false)')}, ['archivo']),
@@ -562,12 +563,12 @@ def t_proyecto_crear(a):
     p = PR.proyecto_nuevo(nombre, nid, perfil=a.get('perfil') is not False)
     if a.get('vistas_4_1'):
         modelos = []
-        for vista, tipo in (('Use Case View', 'UMLUseCaseDiagram'), ('Logical View', 'UMLClassDiagram'),
+        for vista, tipo in (('Use Case View', 'UMLUseCaseDiagram'), ('Logical View', None),
                             ('Component View', 'UMLComponentDiagram'), ('Deployment View', 'UMLDeploymentDiagram')):
             mid = nid()
             modelos.append({'_type': 'UMLModel', '_id': mid, '_parent': M.ref(p['_id']), 'name': vista,
                             'ownedElements': [{'_type': tipo, '_id': nid(), '_parent': M.ref(mid), 'name': vista,
-                                               **({} if modelos else {'defaultDiagram': True})}]})
+                                               **({} if modelos else {'defaultDiagram': True})}] if tipo else []})
         p['ownedElements'] = [o for o in p['ownedElements'] if o['_type'] != 'UMLModel'] + modelos
     with open(archivo, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(p, f, ensure_ascii=False, indent='\t')

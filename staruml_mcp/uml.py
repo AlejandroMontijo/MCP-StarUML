@@ -2611,7 +2611,7 @@ def crear_elemento(doc, t, nombre=None, dentro_de=None, campo=None, props=None):
     for base, motivo in NO_SUELTOS:
         if es_subtipo(t, base):
             raise MdjError(f'{t} {motivo}')
-    padre = doc.find(dentro_de) if dentro_de else M.modelo_raiz(doc)
+    padre = doc.find(dentro_de, sin_diagramas=True) if dentro_de else M.modelo_raiz(doc)
     if campo:
         at = atributo(padre['_type'], campo)
     else:

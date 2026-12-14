@@ -248,7 +248,7 @@ class Doc:
         return (o.get('name') or o.get('_type')) if o else '?'
 
     # --- busqueda ---
-    def find(self, spec, types=None):
+    def find(self, spec, types=None, sin_diagramas=False):
         """Busca un elemento por id o por nombre. 'Tipo:Nombre' limita el tipo (p. ej. UMLClass:Cliente); types limita
         los tipos aceptados, tambien cuando se da un id."""
         if isinstance(spec, dict):
@@ -264,7 +264,7 @@ class Doc:
             tipo, spec = spec.split(':', 1)
         def acepta(o):
             return (tipo is None or o['_type'] == tipo) and (types is None or o['_type'] in types) \
-                and not o['_type'].endswith('View')
+                and not o['_type'].endswith('View') and not (sin_diagramas and 'Diagram' in o['_type'])
         cands = [o for o in self.ids.values() if o and o.get('name') == spec and acepta(o)]
         if not cands:
             cands = self._por_ruta(spec, acepta)
@@ -281,18 +281,21 @@ class Doc:
         partes = [x.strip() for x in spec.split('/')] if isinstance(spec, str) and '/' in spec else []
         if len(partes) < 2 or not all(partes):
             return []
-        out = []
+        seguidos, saltando = [], []
         for o in self.ids.values():
             if not o or o.get('name') != partes[-1] or not acepta(o):
                 continue
-            i, k = self.parent.get(o['_id']), len(partes) - 2
+            i, k, contiguo = self.parent.get(o['_id']), len(partes) - 2, True
             while k >= 0 and i:
                 if (self.ids.get(i) or {}).get('name') == partes[k]:
                     k -= 1
+                else:
+                    contiguo = False
                 i = self.parent.get(i)
             if k < 0:
-                out.append(o)
-        return out
+                (seguidos if contiguo else saltando).append(o)
+        # 'BO/EquipoBO' es la clase dentro de BO, no su constructor EquipoBO (dentro de la clase, que esta en BO)
+        return seguidos or saltando
 
     def ruta_corta(self, o):
         """'Diseño/CU-01': el elemento con su contenedor, como lo acepta find."""
@@ -306,9 +309,13 @@ class Doc:
     def diagram(self, spec):
         if spec in self.ids and self.ids[spec] and 'Diagram' in self.ids[spec]['_type']:
             return self.ids[spec]
-        cands = [o for o in self.ids.values() if o and 'Diagram' in o.get('_type', '') and o.get('name') == spec]
+        tipo = None
+        if isinstance(spec, str) and re.match(r'^[A-Za-z]*Diagram:', spec):
+            tipo, spec = spec.split(':', 1)
+        cands = [o for o in self.ids.values() if o and 'Diagram' in o.get('_type', '') and o.get('name') == spec
+                 and (tipo is None or o['_type'] == tipo)]
         if not cands:
-            cands = self._por_ruta(spec, lambda o: 'Diagram' in o.get('_type', ''))
+            cands = self._por_ruta(spec, lambda o: 'Diagram' in o.get('_type', '') and (tipo is None or o['_type'] == tipo))
         if not cands:
             raise MdjError(f'No encontre el diagrama "{spec}"')
         if len(cands) > 1:
@@ -1839,7 +1846,7 @@ def set_operaciones(doc, cls, textos, exacto=True):
                     pa.pop(campo, None)
             params.append(pa)
         ret = next((p for p in o.get('parameters', []) if p.get('direction') == 'return'), None)
-        if info.get('tipo') and info['tipo'] != 'void':
+        if info.get('tipo'):  # tambien ': void', como lo guarda StarUML al escribirlo
             ret = ret or {'_type': 'UMLParameter', '_id': doc.new_id(), '_parent': ref(o['_id']), 'direction': 'return'}
             ret['type'] = tipo_de_texto(doc, info['tipo'])
             if info.get('multiplicidad'):

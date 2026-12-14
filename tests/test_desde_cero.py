@@ -29,8 +29,11 @@ def test_proyecto_nuevo_con_el_perfil_estandar(tmp_path):
     # vistas 4+1
     q = str(tmp_path / 'b.mdj')
     r = ok(tool('mdj_proyecto_crear', archivo=q, vistas_4_1=True))
-    assert [d['nombre'] for d in r['diagramas']] == ['Use Case View', 'Logical View', 'Component View', 'Deployment View']
+    assert [d['nombre'] for d in r['diagramas']] == ['Use Case View', 'Component View', 'Deployment View']
     ok(tool('mdj_paquete_crear', archivo=q, nombre='Analisis', dentro_de='Logical View'))
+    # el modelo y su diagrama se llaman igual: un diagrama no contiene elementos, asi que dentro_de es el modelo
+    ok(tool('mdj_elemento_crear', archivo=q, tipo='UMLUseCase', nombre='Registrar', dentro_de='Use Case View'))
+    ok(tool('mdj_vista_agregar', archivo=q, diagrama='UMLUseCaseDiagram:Use Case View', elemento='Registrar', x=100, y=100))
     ok(tool('mdj_clase_crear', archivo=q, paquete='Analisis', nombre='BC_Inicio', estereotipo='boundary'))
     assert ok(tool('mdj_validar', archivo=q))['oose'] == {'problemas': [], 'avisos': []}
 
@@ -157,3 +160,17 @@ def test_fragmento_encierra_los_mensajes_con_su_operador_y_guardas(tmp_path):
     assert 'van de 1 a 6' in tool('mdj_fragmento', archivo=p, diagrama='Secuencia registrar', operador='loop',
                                   desde=5, hasta=9)['error']
     assert not os.path.exists(p + '.tmp')
+
+
+def test_ruta_de_una_clase_no_se_confunde_con_su_constructor(tmp_path):
+    p = nuevo(tmp_path)
+    ok(tool('mdj_paquete_crear', archivo=p, nombre='BO'))
+    ok(tool('mdj_clase_crear', archivo=p, paquete='BO', nombre='EquipoBO'))
+    ok(tool('mdj_operaciones', archivo=p, clase='BO/EquipoBO', operaciones=['-EquipoBO()', '+aDTO(): void']))
+    doc = M.Doc(p)
+    assert doc.find('Model/BO/EquipoBO')['_type'] == 'UMLClass'
+    op = doc.find('BO/EquipoBO/EquipoBO')
+    assert op['_type'] == 'UMLOperation'
+    # ': void' se guarda como lo escribe StarUML
+    adto = next(o for o in doc.find('UMLClass:EquipoBO')['operations'] if o['name'] == 'aDTO')
+    assert [(x.get('direction'), x.get('type')) for x in adto['parameters']] == [('return', 'void')]
