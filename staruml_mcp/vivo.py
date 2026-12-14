@@ -148,8 +148,13 @@ def script(codigo, timeout=None):
 
 
 _ESTADO_JS = ('JSON.stringify({archivo: app.project.getFilename(), modificado: app.repository.isModified(), '
-              'version: app.version, diagrama_actual: (function () { var d = app.diagrams.getCurrentDiagram(); '
+              'version: app.version, proyecto: (function () { var p = app.project.getProject(); return p ? p._id : null })(), '
+              'diagrama_actual: (function () { var d = app.diagrams.getCurrentDiagram(); '
               'return d ? {id: d._id, nombre: d.name, tipo: d.constructor.name} : null })()})')
+
+# Ultimo .mdj que este proceso cargo en StarUML con loadFromJson: StarUML 8.1 lo deja sin archivo asociado
+# (getFilename() da null), asi que se reconoce por la ruta recordada y el id de su Project.
+_cargado = {}
 
 
 def estado():
@@ -187,7 +192,12 @@ def abierto_en_vivo(ruta):
     except VivoError as err:
         log.info('modo en vivo no disponible: %s', err)
         return None
-    return e if misma_ruta(e.get('archivo'), ruta) else dict(e, otro_archivo=True)
+    if misma_ruta(e.get('archivo'), ruta):
+        return e
+    if (not e.get('archivo') and _cargado.get('proyecto') and e.get('proyecto') == _cargado['proyecto']
+            and misma_ruta(_cargado.get('ruta'), ruta)):
+        return dict(e, archivo=os.path.abspath(ruta), cargado_por_mcp=True)
+    return dict(e, otro_archivo=True)
 
 
 def _ids(o, res):
@@ -212,36 +222,41 @@ def _revisar_carga(ruta, ids):
 
 
 def recargar(ruta, datos, espera=None):
-    """Hace que StarUML vuelva a abrir el .mdj que se acaba de escribir y comprueba que lo leyo completo. Usa el comando
-    project:open de StarUML con la ruta (lee el archivo del disco, como al abrirlo a mano); si no existe, carga el
-    JSON con app.project.loadFromJson. Devuelve un resumen con 'recargado' y lo que no cuadro."""
+    """Carga en StarUML abierto el .mdj que se acaba de escribir y comprueba que lo leyo completo. Usa
+    app.project.loadFromJson con el mismo contenido del archivo: en StarUML 8.1 el comando project:open no acepta una
+    ruta (abre su selector de archivos y la API deja de contestar mientras esta abierto), y los scripts no leen
+    archivos. Despues intenta dejar el archivo asociado; si StarUML no lo permite, el MCP lo recuerda para las
+    siguientes escrituras y la respuesta avisa que guardar desde StarUML pedira elegir el archivo."""
     ruta = os.path.abspath(ruta)
     ids = _ids(datos, [])
-    tiene_open = script('JSON.stringify(app.commands.getIds().indexOf("project:open") >= 0)')['resultado'] is True
-    if tiene_open:
-        script('app.commands.execute("project:open", ' + json.dumps(ruta) + '); true')
-        metodo = 'project:open'
-    else:
-        script('app.project.loadFromJson(' + json.dumps(datos, ensure_ascii=False) + '); true')
-        metodo = 'loadFromJson'
+    script('app.project.loadFromJson(' + json.dumps(datos, ensure_ascii=False) + '); true')
+    try:  # StarUML 8.1 no documenta como fijar el archivo; si la propiedad existe y se puede, queda asociado
+        script('(function () { var p = ' + json.dumps(ruta) + '; try { if (app.project.getFilename() !== p) '
+               '{ app.project.filename = p } } catch (e) {} return true })()')
+    except VivoError as err:
+        log.info('no se pudo asociar el archivo en StarUML: %s', err)
     fin = time.monotonic() + (ESPERA_RECARGA if espera is None else espera)
     r = None
     while True:
         try:
             r = _revisar_carga(ruta, ids)
-        except VivoError as err:  # StarUML ocupado abriendo el archivo
+        except VivoError as err:
             r = {'error': str(err)}
-        listo = isinstance(r, dict) and 'error' not in r and r.get('faltan') == 0 and (
-            metodo == 'loadFromJson' or misma_ruta(r.get('archivo'), ruta))
+        listo = isinstance(r, dict) and 'error' not in r and r.get('faltan') == 0
         if listo or time.monotonic() > fin:
             break
         time.sleep(0.3)
-    res = {'recargado': bool(listo), 'metodo': metodo, 'elementos': len(ids)}
+    res = {'recargado': bool(listo), 'metodo': 'loadFromJson', 'elementos': len(ids)}
     if not listo:
         res['problema'] = r
-    elif metodo == 'loadFromJson' and not misma_ruta(r.get('archivo'), ruta):
-        res['aviso'] = ('StarUML cargo el modelo pero no lo asocio al archivo: no guardes desde StarUML con Cmd+S sin '
-                        'elegir este mismo archivo, o cierralo y vuelve a abrirlo.')
-    if isinstance(r, dict) and r.get('modificado'):
-        res['aviso_modificado'] = 'StarUML marca el proyecto como modificado despues de recargar.'
+        return res
+    if isinstance(datos, dict) and datos.get('_id'):
+        _cargado.update(ruta=ruta, proyecto=datos['_id'])
+    if not misma_ruta(r.get('archivo'), ruta):
+        res['aviso'] = ('StarUML muestra el modelo actualizado pero sin archivo asociado. El MCP puede seguir '
+                        'escribiendo este .mdj; para guardar desde StarUML usa File > Save As y elige este mismo '
+                        'archivo (o cierralo sin guardar y vuelve a abrirlo).')
+    if r.get('modificado'):
+        res['aviso_modificado'] = ('StarUML marca el proyecto como modificado despues de cargarlo: la siguiente '
+                                   'escritura pedira guardarlo o descartarlo primero.')
     return res
