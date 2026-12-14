@@ -97,13 +97,13 @@ def test_asociacion_no_acepta_un_diagrama_como_extremo(modelo):
     antes = _bytes(modelo)
     for hacia in ('cu_1_FB', dg['_id']):
         r = tool('mdj_asociacion_crear', archivo=modelo, desde='Cuenta', hacia=hacia)
-        assert 'clases, actores o interfaces' in r['error'], r
+        assert 'clases, actores, interfaces o casos de uso' in r['error'], r
     r = tool('mdj_asociacion_crear', archivo=modelo, desde=dg['_id'], hacia='Cuenta')
-    assert 'clases, actores o interfaces' in r['error']
+    assert 'clases, actores, interfaces o casos de uso' in r['error']
     asoc = next(o for o in doc.ids.values() if o and o['_type'] == 'UMLAssociation')
     for clase in ('cu_1', dg['_id']):
         r = tool('mdj_asociacion_editar', archivo=modelo, asociacion=asoc['_id'], extremo=2, clase=clase)
-        assert 'clases, actores o interfaces' in r['error'], r
+        assert 'clases, actores, interfaces o casos de uso' in r['error'], r
     assert _bytes(modelo) == antes
 
 
