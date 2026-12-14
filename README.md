@@ -280,6 +280,9 @@ docs/
 herramientas/          Scripts para regenerar las tablas de datos/ desde un StarUML instalado
 tests/                 Pruebas (pytest): python3 -m pytest tests
 .github/workflows/     CI: ruff y pytest en macOS, Linux y Windows (Python 3.9 y 3.12)
+.github/ISSUE_TEMPLATE/ Plantillas de issues (error y mejora) y de pull request
+CHANGELOG.md           Cambios de cada versión
+CONTRIBUTING.md        Cómo preparar el entorno y proponer cambios
 ```
 
 ## Regenerar las tablas desde StarUML
