@@ -18,8 +18,9 @@ from . import programa as P     # noqa: E402
 from . import uml as U          # noqa: E402
 from . import robustez as RB    # noqa: E402
 from . import coherencia as CO  # noqa: E402
+from . import vivo as V         # noqa: E402
 
-VERSION = '2.2.0'
+VERSION = '2.3.0'
 PROTOCOLOS = ('2025-06-18', '2025-03-26', '2024-11-05')
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # carpeta del repositorio
 NIVELES_LOG = ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
@@ -28,7 +29,10 @@ log = logging.getLogger('staruml_mcp')
 INSTRUCCIONES = (
     'Herramientas para leer, validar, editar, exportar, visualizar en tiempo real y sincronizar con codigo '
     'archivos .mdj de StarUML sin abrir la aplicacion. '
-    'Las de edicion respaldan antes de escribir, no escriben si StarUML esta abierto y validan al terminar. '
+    'Las de edicion respaldan antes de escribir y validan al terminar. Con StarUML cerrado escriben directo; con '
+    'StarUML abierto con ese mismo archivo, sin cambios sin guardar y con su API encendida (8.1+), escriben y StarUML '
+    'lo recarga solo (staruml_en_vivo en la respuesta); en otro caso no escriben. '
+    'StarUML abierto: staruml_vivo_info (que diagrama tiene en pantalla), staruml_vivo_imagen y staruml_vivo_script. '
     'Llama a staruml_reglas para ver las convenciones (UML, OOSE, secuencias, lineas y codigo). '
     'Flujo tipico: mdj_resumen -> mdj_modelo / mdj_secuencia -> staruml_ver_visual -> staruml_comparar_codigo -> editar -> mdj_validar. '
     'Diagrama de analisis (robustez) de un caso de uso: mdj_robustez_generar. '
@@ -109,6 +113,8 @@ def escribir(doc, a, extra=None):
     v = M.validar(doc, oose=False)
     res = {'guardado_en': doc.path, 'respaldo': bk,
            'validacion': {k: v[k] for k in ('ids', 'n_duplicados', 'n_colgantes', 'n_parent_mismatch')}}
+    if getattr(doc, 'vivo', None):
+        res['staruml_en_vivo'] = doc.vivo
     if extra:
         res.update(extra)
     return res
@@ -118,12 +124,89 @@ def escribir(doc, a, extra=None):
 # Estado y reglas
 # ---------------------------------------------------------------------------
 
-@tool('staruml_estado', 'Dice si la aplicacion de StarUML esta abierta (no se debe escribir el .mdj si lo esta), '
-      'y donde estan el CLI de StarUML (con su version), Chrome y la carpeta de respaldos.', obj({}), ro('Estado de StarUML'))
+@tool('staruml_estado', 'Dice si la aplicacion de StarUML esta abierta y, si su API esta encendida, que archivo '
+      'tiene abierto y si tiene cambios sin guardar (en_vivo); donde estan el CLI de StarUML (con su version), Chrome '
+      'y la carpeta de respaldos.', obj({}), ro('Estado de StarUML'))
 def t_estado(a):
     cli = M.staruml_cli()
-    return {'staruml_abierto': M.staruml_gui_abierto(), 'cli_staruml': cli, 'version_staruml': M.version_staruml(cli),
+    abierto = M.staruml_gui_abierto()
+    return {'staruml_abierto': abierto, 'en_vivo': _en_vivo() if abierto is not False else None,
+            'cli_staruml': cli, 'version_staruml': M.version_staruml(cli),
             'chrome': M.chrome_bin(), 'carpeta_respaldos': M.BACKUP_DIR, 'version_mcp': VERSION}
+
+
+def _en_vivo():
+    try:
+        return dict(V.estado(), api=f'127.0.0.1:{V.puerto()}')
+    except V.VivoError as e:
+        return {'api': None, 'motivo': str(e)}
+
+
+# ---------------------------------------------------------------------------
+# StarUML abierto (modo en vivo, por la API local de StarUML 8.1 o mas nueva)
+# ---------------------------------------------------------------------------
+
+def _vivo(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except V.VivoError as e:
+        raise M.MdjError(str(e)) from None
+
+
+@tool('staruml_vivo_info', 'StarUML abierto: archivo del proyecto, si tiene cambios sin guardar, version, el diagrama '
+      'que el usuario tiene en pantalla (diagrama_actual) y todos los diagramas con su id, tipo y nombre. Sirve para '
+      '"revisa el diagrama que tengo abierto" sin pedir ruta ni nombre. Pide StarUML 8.1+ con Preferencias > API Server; '
+      'la primera vez StarUML pregunta si permite el acceso (Allow).', obj({}), ro('StarUML abierto'))
+def t_vivo_info(a):
+    e = _vivo(V.estado)
+    return dict(e, diagramas=_vivo(V.diagramas))
+
+
+@tool('staruml_vivo_imagen', 'PNG de un diagrama tal como lo dibuja StarUML abierto ahora, incluidos los cambios sin '
+      'guardar. Sin diagrama, el que el usuario tiene en pantalla. Para un .mdj en disco usa staruml_ver_visual.',
+      obj({'diagrama': S(description='Id o nombre del diagrama en StarUML (default: el que esta en pantalla)'),
+           'salida': S(description='Ruta opcional para guardar el PNG (termina en .png)')}),
+      rw('Imagen desde StarUML abierto', destructive=True))
+def t_vivo_imagen(a):
+    dg = a.get('diagrama')
+    if dg:
+        todos = [{'id': d.get('id') or d.get('_id'), 'name': d.get('name'), 'type': d.get('type') or d.get('_type')}
+                 for d in _vivo(V.diagramas) if isinstance(d, dict)]
+        elegido = [d for d in todos if d['id'] == dg] or [d for d in todos if d['name'] == dg]
+        if not elegido:
+            raise M.MdjError(f'StarUML no tiene un diagrama con id o nombre {dg!r}')
+        if len(elegido) > 1:
+            raise M.MdjError(f'Hay {len(elegido)} diagramas llamados {dg!r}; pide uno por id: '
+                             + ', '.join(d.get('id', '?') for d in elegido))
+        info = elegido[0]
+    else:
+        actual = _vivo(V.estado).get('diagrama_actual')
+        if not actual:
+            raise M.MdjError('StarUML no tiene ningun diagrama en pantalla')
+        info = {'id': actual['id'], 'name': actual.get('nombre'), 'type': actual.get('tipo')}
+    datos = _vivo(V.imagen, info['id']) or ''
+    png = base64.b64decode(datos)
+    tam = R._png_tamano(png)
+    destino = R._validar_salida_png(a.get('salida'))
+    if destino:
+        with open(destino, 'wb') as f:
+            f.write(png)
+    texto = {'diagrama': info.get('name'), 'id': info['id'], 'tipo': info.get('type'), 'tamano_px': tam,
+             'guardado_en': destino}
+    return {'__content__': [{'type': 'text', 'text': json.dumps(texto, ensure_ascii=False, indent=2)},
+                            {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(png).decode()}]}
+
+
+@tool('staruml_vivo_script', 'Ejecuta JavaScript en StarUML abierto (su Script Console, QuickJS) y devuelve el valor '
+      'de la ultima expresion y lo que se imprimio con console. Globales: app (app.repository, app.project, app.engine, '
+      'app.factory, app.diagrams, app.commands...), type y console. Sin require, timers, await ni archivos; se corta a '
+      'los 30 s. Para modificar usa app.engine o app.factory (se puede deshacer con Edit > Undo); asignar campos '
+      'directo no entra al Undo. Usa JSON.stringify(...) para datos. Los cambios quedan sin guardar en StarUML hasta que '
+      'el usuario guarde. Referencia: https://docs.staruml.io/developing-extensions/scripting-api/',
+      obj({'codigo': S(description='Codigo JavaScript')}, ['codigo']),
+      rw('Script en StarUML abierto', destructive=True))
+def t_vivo_script(a):
+    return _vivo(V.script, a['codigo'])
 
 
 @tool('staruml_reglas', 'Devuelve las convenciones de trabajo: formato del archivo, respaldo, lineas en diagramas de clases, '
@@ -292,19 +375,24 @@ def t_svg_recortar(a):
 # Visualizacion e integracion con codigo
 # ---------------------------------------------------------------------------
 
-@tool('staruml_ver_visual', 'Visualiza un diagrama como imagen PNG (exportado con el CLI de StarUML y reducido a '
-      'max_lado). Devuelve la imagen y sus metadatos para revisar el diseno a simple vista.',
+@tool('staruml_ver_visual', 'Visualiza un diagrama como imagen PNG. Si StarUML esta abierto con este archivo, sin '
+      'cambios sin guardar y con su API encendida, la dibuja StarUML mismo (rapido, sin CLI ni Chrome, tamano real); si '
+      'no, se exporta con el CLI de StarUML y se reduce a max_lado. Devuelve la imagen y sus metadatos (fuente: vivo o '
+      'cli) para revisar el diseno a simple vista.',
       obj({'archivo': ARCHIVO, 'diagrama': S(description='Nombre o id del diagrama a visualizar'),
            'salida': S(description='Ruta opcional para guardar el PNG (termina en .png; reemplaza un PNG que ya '
                                    'exista, nunca otro tipo de archivo)'),
            'max_lado': N(description='Lado maximo en pixeles (default 1600)'),
-           'forzar': B(description='Volver a exportar aunque el SVG de ese diagrama ya este en la cache')},
+           'forzar': B(description='Volver a exportar aunque el SVG de ese diagrama ya este en la cache'),
+           'fuente': S(enum=['auto', 'vivo', 'cli'], description='auto (default): StarUML abierto si se puede, si no el '
+                       'CLI; vivo: solo StarUML abierto; cli: siempre el CLI')},
           ['archivo', 'diagrama']), rw('Ver diagrama visual', destructive=True))
 def t_ver_visual(a):
     r = R.ver_visual(a['archivo'], a['diagrama'], salida=a.get('salida'),
-                     max_lado=a.get('max_lado', 1600), forzar=bool(a.get('forzar')))
+                     max_lado=a.get('max_lado', 1600), forzar=bool(a.get('forzar')), fuente=a.get('fuente', 'auto'))
     info = {
         'diagrama': r['diagrama'],
+        'fuente': r['fuente'],
         'tipo': r['tipo'],
         'tamano_original_px': r['tamano_original'],
         'vistas_totales': r['vistas'],
