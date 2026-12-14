@@ -200,6 +200,17 @@ def abierto_en_vivo(ruta):
     return dict(e, otro_archivo=True)
 
 
+def modelo_en_memoria():
+    """Texto JSON del proyecto tal como esta en StarUML (con lo que no se ha guardado), para respaldarlo antes de
+    reemplazarlo."""
+    r = script('JSON.stringify(app.repository.writeObject(app.project.getProject()))')['resultado']
+    if isinstance(r, str):
+        r = json.loads(r)
+    if not isinstance(r, dict) or not r.get('_type'):
+        raise VivoError('StarUML no devolvio el proyecto en memoria')
+    return json.dumps(r, ensure_ascii=False, indent='\t')
+
+
 def _ids(o, res):
     if isinstance(o, dict):
         if isinstance(o.get('_id'), str):
@@ -225,16 +236,12 @@ def recargar(ruta, datos, espera=None):
     """Carga en StarUML abierto el .mdj que se acaba de escribir y comprueba que lo leyo completo. Usa
     app.project.loadFromJson con el mismo contenido del archivo: en StarUML 8.1 el comando project:open no acepta una
     ruta (abre su selector de archivos y la API deja de contestar mientras esta abierto), y los scripts no leen
-    archivos. Despues intenta dejar el archivo asociado; si StarUML no lo permite, el MCP lo recuerda para las
-    siguientes escrituras y la respuesta avisa que guardar desde StarUML pedira elegir el archivo."""
+    archivos. StarUML queda sin archivo asociado: el MCP lo recuerda para las siguientes escrituras y la respuesta
+    avisa que guardar desde StarUML pedira elegir el archivo."""
     ruta = os.path.abspath(ruta)
     ids = _ids(datos, [])
+    # (StarUML 8.1 no deja asociar el archivo: asignar app.project.filename solo crea una propiedad suelta)
     script('app.project.loadFromJson(' + json.dumps(datos, ensure_ascii=False) + '); true')
-    try:  # StarUML 8.1 no documenta como fijar el archivo; si la propiedad existe y se puede, queda asociado
-        script('(function () { var p = ' + json.dumps(ruta) + '; try { if (app.project.getFilename() !== p) '
-               '{ app.project.filename = p } } catch (e) {} return true })()')
-    except VivoError as err:
-        log.info('no se pudo asociar el archivo en StarUML: %s', err)
     fin = time.monotonic() + (ESPERA_RECARGA if espera is None else espera)
     r = None
     while True:
