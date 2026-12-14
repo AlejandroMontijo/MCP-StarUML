@@ -9,6 +9,7 @@
 import json
 import logging
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -152,9 +153,35 @@ _ESTADO_JS = ('JSON.stringify({archivo: app.project.getFilename(), modificado: a
               'diagrama_actual: (function () { var d = app.diagrams.getCurrentDiagram(); '
               'return d ? {id: d._id, nombre: d.name, tipo: d.constructor.name} : null })()})')
 
-# Ultimo .mdj que este proceso cargo en StarUML con loadFromJson: StarUML 8.1 lo deja sin archivo asociado
-# (getFilename() da null), asi que se reconoce por la ruta recordada y el id de su Project.
+# Ultimo .mdj que el MCP cargo en StarUML con loadFromJson: StarUML 8.1 lo deja sin archivo asociado
+# (getFilename() da null), asi que se reconoce por la ruta recordada y el id de su Project. Se guarda tambien en un
+# archivo para que otro proceso del MCP (otra sesion del cliente) lo reconozca.
 _cargado = {}
+
+
+def _archivo_estado():
+    return os.environ.get('STARUML_MCP_VIVO_ESTADO') or os.path.join(tempfile.gettempdir(), 'staruml_mcp_vivo.json')
+
+
+def _recordar(ruta, proyecto):
+    _cargado.clear()
+    _cargado.update(ruta=os.path.abspath(ruta), proyecto=proyecto)
+    try:
+        with open(_archivo_estado(), 'w', encoding='utf-8') as f:
+            json.dump(_cargado, f)
+    except OSError as err:
+        log.info('no se pudo guardar el estado del modo en vivo: %s', err)
+
+
+def _recuerdo():
+    if _cargado:
+        return _cargado
+    try:
+        with open(_archivo_estado(), encoding='utf-8') as f:
+            r = json.load(f)
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def estado():
@@ -194,8 +221,8 @@ def abierto_en_vivo(ruta):
         return None
     if misma_ruta(e.get('archivo'), ruta):
         return e
-    if (not e.get('archivo') and _cargado.get('proyecto') and e.get('proyecto') == _cargado['proyecto']
-            and misma_ruta(_cargado.get('ruta'), ruta)):
+    rec = _recuerdo() if not e.get('archivo') else {}
+    if rec.get('proyecto') and e.get('proyecto') == rec['proyecto'] and misma_ruta(rec.get('ruta'), ruta):
         return dict(e, archivo=os.path.abspath(ruta), cargado_por_mcp=True)
     return dict(e, otro_archivo=True)
 
@@ -258,7 +285,7 @@ def recargar(ruta, datos, espera=None):
         res['problema'] = r
         return res
     if isinstance(datos, dict) and datos.get('_id'):
-        _cargado.update(ruta=ruta, proyecto=datos['_id'])
+        _recordar(ruta, datos['_id'])
     if not misma_ruta(r.get('archivo'), ruta):
         res['aviso'] = ('StarUML muestra el modelo actualizado pero sin archivo asociado. El MCP puede seguir '
                         'escribiendo este .mdj; para guardar desde StarUML usa File > Save As y elige este mismo '
