@@ -193,9 +193,12 @@ def t_buscar(a):
     return M.buscar(M.Doc(a['archivo']), a.get('texto'), a.get('tipo'), int(a.get('limite') or 60))
 
 
-@tool('mdj_validar', 'Integridad (ids duplicados, referencias colgantes, _parent que no coincide) y, si oose=true, reglas de '
-      'robustez: metodos o atributos donde no van (que metodos se admiten lo dice metodos), mas de un control, '
-      'asociaciones prohibidas, mensajes no validos, '
+@tool('mdj_validar', 'Integridad (ids duplicados, referencias colgantes, _parent que no coincide) y del modelo (nombres '
+      'repetidos en un mismo contenedor, que StarUML marca como UML002; carpeta de analisis de un caso de uso sin su '
+      'carpeta en diseno; vistas que esconden los parametros de las operaciones) y, si oose=true, reglas de '
+      'robustez: metodos o atributos donde no van (que metodos se admiten lo dice metodos; las clases de una carpeta '
+      'de diseno no siguen estas reglas), mas de un control, asociaciones prohibidas o con flecha en los dos sentidos, '
+      'fragmentos que no son loop en una secuencia de analisis (cada una es un solo camino), mensajes no validos, '
       'entity->entity sin asociacion, consultas sin reply, vistas de mensaje incompletas y llamadas sin activacion; '
       'ademas, reglas de diagramas de estados (inicial unico, finales sin salida, estados inalcanzables o sin salida, '
       'decisiones sin guarda, transiciones ambiguas) y de actividades (uniones y bifurcaciones implicitas, nodos '
@@ -804,7 +807,8 @@ def t_borrar(a):
 
 
 @tool('mdj_vista_agregar', 'Dibuja un elemento que ya existe en un diagrama. Clases y actores en diagramas de clases o de '
-      'casos de uso: notacion de iconos, copiando el estilo de otra vista del mismo estereotipo si la hay. Cualquier otro '
+      'casos de uso: notacion de iconos, copiando el estilo de otra vista del mismo estereotipo si la hay (si esa '
+      'esconde la firma de las operaciones y las de este reciben datos, la nueva la muestra). Cualquier otro '
       'elemento (nodo, componente, estado, relacion...) se dibuja con el simbolo de su tipo en la paleta del diagrama; '
       'las relaciones llevan desde y hasta (vistas o elementos ya dibujados).',
       obj({'archivo': ARCHIVO, 'diagrama': S(), 'elemento': S(), 'x': N(), 'y': N(), 'ancho': N(), 'alto': N(),

@@ -584,6 +584,7 @@ def validar(doc, oose=True, metodos='ninguno'):
     seen, dup, colg, mism = integridad(doc.d)
     res = {'ids': len(seen), 'duplicados': dup[:20], 'n_duplicados': len(dup), 'colgantes': colg[:20],
            'n_colgantes': len(colg), 'parent_mismatch': [m for _, m in mism[:20]], 'n_parent_mismatch': len(mism)}
+    res['modelo'] = revisar_modelo(doc)
     if oose:
         res['oose'] = reglas_oose(doc, metodos)
         res['comportamiento'] = reglas_comportamiento(doc)
@@ -592,8 +593,147 @@ def validar(doc, oose=True, metodos='ninguno'):
 
 def _clave_nombre(nombre):
     """Nombre comparable: sin acentos, sin distinguir mayusculas y con espacios normalizados."""
-    t = unicodedata.normalize('NFKD', nombre or '')
+    t = unicodedata.normalize('NFKD', nombre if isinstance(nombre, str) else '')
     return ' '.join(''.join(c for c in t if not unicodedata.combining(c)).casefold().split())
+
+
+# ---------------------------------------------------------------------------
+# Revision del modelo: nombres repetidos, carpetas de analisis y diseno, firmas ocultas
+# ---------------------------------------------------------------------------
+
+CONTENEDORES = ('UMLModel', 'UMLPackage', 'UMLSubsystem')
+# carpetas de cada fase, por su nombre sin acentos ni mayusculas: Analisis, Modelo de analisis, Diseño, Design...
+_FASE_ANALISIS = re.compile(r'(?:modelo de )?(?:analisis|analysis)(?: model)?')
+_FASE_DISENO = re.compile(r'(?:modelo de )?(?:diseno|design)(?: model)?')
+
+
+def _es_fase(o, patron):
+    return isinstance(o, dict) and o.get('_type') in CONTENEDORES and bool(patron.fullmatch(_clave_nombre(o.get('name'))))
+
+
+def en_diseno(doc, i):
+    """True si el elemento esta dentro de una carpeta de diseno (Diseño, Design, Modelo de diseño). Sus clases son de
+    diseno aunque lleven un estereotipo de robustez (una pantalla con el icono de boundary): no siguen las reglas de
+    clases del analisis."""
+    p, vistos = doc.parent.get(i), set()
+    while p and p not in vistos:
+        vistos.add(p)
+        if _es_fase(doc.ids.get(p), _FASE_DISENO):
+            return True
+        p = doc.parent.get(p)
+    return False
+
+
+def ruta_de(doc, i):
+    """'Logical View / Diseño / Negocios': el elemento y sus contenedores, sin el proyecto."""
+    partes, vistos = [], set()
+    while i and i not in vistos:
+        vistos.add(i)
+        o = doc.ids.get(i)
+        if not o or o.get('_type') == 'Project':
+            break
+        n = o.get('name')
+        partes.append(n if isinstance(n, str) and n else o.get('_type', '?'))
+        i = doc.parent.get(i)
+    return ' / '.join(reversed(partes))
+
+
+def _tiene_diagramas(o):
+    """Si el contenedor tiene algun diagrama, directo o en lo que contiene."""
+    pila = [o]
+    while pila:
+        for h in pila.pop().get('ownedElements') or []:
+            if isinstance(h, dict):
+                if es_subtipo(h.get('_type', ''), 'Diagram'):
+                    return True
+                pila.append(h)
+    return False
+
+
+def _con_parametros(op):
+    """Si la operacion recibe algo (parametros de entrada; el de retorno no cuenta)."""
+    return isinstance(op, dict) and any(isinstance(p, dict) and p.get('direction') in (None, 'in', 'inout')
+                                        for p in op.get('parameters') or [])
+
+
+def _carpetas_de_diseno(doc, avisos):
+    """Cada carpeta de analisis con diagramas (la de un caso de uso) necesita su carpeta del mismo nombre, con
+    diagramas, en la carpeta de diseno hermana. Solo si el modelo separa las fases (Analisis y Diseño juntas)."""
+    for o in doc.ids.values():
+        if not o or o.get('_type') not in CONTENEDORES + ('Project',):
+            continue
+        hijos = [h for h in o.get('ownedElements') or [] if isinstance(h, dict)]
+        an = [h for h in hijos if _es_fase(h, _FASE_ANALISIS)]
+        di = [h for h in hijos if _es_fase(h, _FASE_DISENO)]
+        if len(an) != 1 or len(di) != 1:
+            continue
+        an, di = an[0], di[0]
+        en_di, pila = {}, list(di.get('ownedElements') or [])
+        while pila:
+            x = pila.pop()
+            if isinstance(x, dict) and x.get('_type') in CONTENEDORES:
+                en_di.setdefault(_clave_nombre(x.get('name')), []).append(x)
+                pila.extend(x.get('ownedElements') or [])
+        for p in an.get('ownedElements') or []:
+            if not (isinstance(p, dict) and p.get('_type') in CONTENEDORES and _tiene_diagramas(p)):
+                continue
+            iguales = en_di.get(_clave_nombre(p.get('name')))
+            if not iguales:
+                avisos.append(f'{ruta_de(doc, p["_id"])} tiene los diagramas de analisis del caso de uso, pero '
+                              f'{di.get("name")} no tiene una carpeta "{p.get("name")}": el diseno del caso de uso va en '
+                              'una carpeta con el mismo nombre que la de analisis')
+            elif not any(_tiene_diagramas(x) for x in iguales):
+                avisos.append(f'La carpeta "{p.get("name")}" de {di.get("name")} no tiene diagramas: ahi van los de '
+                              f'diseno del caso de uso, como los de analisis en {ruta_de(doc, p["_id"])}')
+
+
+def _firmas_ocultas(doc, avisos):
+    """Vistas de clase que muestran sus operaciones sin los parametros (showOperationSignature en false) cuando
+    alguna recibe datos: buscarUnidades() en vez de buscarUnidades(estado, nombreEquipo)."""
+    for dg in doc.diagrams():
+        ocultas, pila = [], list(reversed(dg.get('ownedViews') or []))
+        while pila:
+            v = pila.pop()
+            if not isinstance(v, dict):
+                continue
+            pila.extend(reversed(v.get('subViews') or []))
+            if v.get('showOperationSignature') is not False or not muestra_compartimentos(v)[1]:
+                continue
+            m = doc.ids.get(v['model'].get('$ref')) if isinstance(v.get('model'), dict) else None
+            if m and any(_con_parametros(op) for op in m.get('operations') or []):
+                ocultas.append(m.get('name') or '(sin nombre)')
+        if len(ocultas) == 1:
+            avisos.append(f'{dg.get("name")}: la vista de {ocultas[0]} esconde los parametros de sus operaciones '
+                          '(showOperationSignature en false): se ven sin lo que reciben')
+        elif ocultas:
+            avisos.append(f'{dg.get("name")}: las vistas de {", ".join(ocultas)} esconden los parametros de sus '
+                          'operaciones (showOperationSignature en false): se ven sin lo que reciben')
+
+
+def revisar_modelo(doc):
+    """Revisiones del modelo que no dependen de OOSE. problemas: nombres repetidos en un mismo contenedor (StarUML
+    los marca como error: UML002, el nombre ya esta definido). avisos: carpetas de analisis de un caso de uso sin su
+    carpeta en diseno y vistas que esconden los parametros de las operaciones."""
+    prob, avisos = [], []
+    for o in doc.ids.values():
+        if not o:
+            continue
+        for campo in ('ownedElements', 'attributes', 'literals'):
+            if campo == 'attributes' and o.get('_type') == 'UMLCollaboration':
+                continue  # los roles de las lifelines de sus interacciones
+            grupos = {}
+            for h in o.get(campo) or []:
+                n = h.get('name') if isinstance(h, dict) else None
+                if isinstance(n, str) and n.strip() and not es_subtipo(h.get('_type', ''), 'Relationship'):
+                    grupos.setdefault((n, h.get('_type', '')), []).append(h)
+            for (n, t), hs in grupos.items():
+                if len(hs) > 1:
+                    prob.append(f'{ruta_de(doc, o["_id"])}: hay {len(hs)} {t} que se llaman "{n}"; StarUML lo marca '
+                                'como error (UML002, el nombre ya esta definido). Deja uno solo (si los dos tienen '
+                                'contenido, junta lo de ambos antes de borrar el otro)')
+    _carpetas_de_diseno(doc, avisos)
+    _firmas_ocultas(doc, avisos)
+    return {'problemas': prob, 'avisos': avisos}
 
 
 def _consistencia_casos_de_uso(doc, kinds):
@@ -604,7 +744,8 @@ def _consistencia_casos_de_uso(doc, kinds):
     casos = [o for o in doc.ids.values() if o and o['_type'] == 'UMLUseCase']
     paquetes = {}
     for o in doc.ids.values():
-        if o and o['_type'] == 'UMLPackage':
+        # la carpeta del mismo nombre en diseno no es la de analisis
+        if o and o['_type'] == 'UMLPackage' and not en_diseno(doc, o['_id']):
             paquetes.setdefault(_clave_nombre(o.get('name')), []).append(o)
     if not casos or not any(_clave_nombre(u.get('name')) in paquetes for u in casos):
         return []
@@ -711,6 +852,27 @@ def secuencia_de_analisis(doc, dg):
                                for t in tipos)
 
 
+def fragmentos_combinados(it):
+    """Fragmentos combinados (alt, opt, loop...) de una interaccion, tambien los que cuelgan de un operando. StarUML
+    los guarda todos en fragments de la interaccion; el anidamiento solo se ve en el dibujo."""
+    out, pila = [], list(reversed(it.get('fragments') or []))
+    while pila:
+        f = pila.pop()
+        if not isinstance(f, dict):
+            continue
+        if 'CombinedFragment' in (f.get('_type') or ''):
+            out.append(f)
+        for o in reversed(f.get('operands') or []):
+            if isinstance(o, dict):
+                pila.extend(reversed(o.get('fragments') or []))
+    return out
+
+
+def _navegable(extremo):
+    """Si el extremo de una asociacion lleva flecha (navigable explicito)."""
+    return isinstance(extremo, dict) and extremo.get('navigable') in (True, 'navigable')
+
+
 def reglas_oose(doc, metodos='ninguno'):
     """Reglas de robustez. metodos: 'ninguno' (default): ninguna clase de analisis (boundary, control, entity) ni actor
     lleva metodos; 'control_getset': el control puede tener metodos, cada entity solo get/set/is de sus propios
@@ -724,9 +886,12 @@ def reglas_oose(doc, metodos='ninguno'):
     for o in doc.ids.values():
         if o and o['_type'] in ('UMLClass', 'UMLActor'):
             kinds[o['_id']] = doc.kind(o)
+    # las reglas de clases son del analisis: las de una carpeta de diseno (Diseño) no las siguen aunque lleven un
+    # estereotipo de robustez (las pantallas de diseno con el icono de boundary si llevan metodos)
+    clases_analisis = {i: k for i, k in kinds.items() if not en_diseno(doc, i)}
     # atributos y metodos: la regla es de las clases de analisis; las de diseno (sin estereotipo de robustez, p. ej.
     # las que dibuja staruml_programa_a_diagrama desde un programa) si llevan metodos
-    for i, k in kinds.items():
+    for i, k in clases_analisis.items():
         o = doc.ids[i]
         nombre = o.get('name', '(sin nombre)')
         if o.get('operations') and k in ('boundary', 'control', 'entity', 'actor'):
@@ -745,7 +910,7 @@ def reglas_oose(doc, metodos='ninguno'):
             prob.append(f'{o.get("name", "(sin nombre)")} ({k}) tiene atributos; boundary y control van sin atributos')
     # un control por paquete
     por_pk = {}
-    for i, k in kinds.items():
+    for i, k in clases_analisis.items():
         if k == 'control':
             por_pk.setdefault(doc.parent.get(i), []).append(doc.ids[i].get('name', '(sin nombre)'))
     for pk, cs in por_pk.items():
@@ -756,7 +921,7 @@ def reglas_oose(doc, metodos='ninguno'):
     for o in doc.ids.values():
         if o and o['_type'] == 'UMLAssociation':
             a, b = o['end1']['reference']['$ref'], o['end2']['reference']['$ref']
-            ka, kb = kinds.get(a), kinds.get(b)
+            ka, kb = clases_analisis.get(a), clases_analisis.get(b)
             pares.add(frozenset((a, b)))
             par = {ka, kb}
             nm = f'{doc.name_of(a)} -- {doc.name_of(b)}'
@@ -768,7 +933,13 @@ def reglas_oose(doc, metodos='ninguno'):
                 prob.append(f'Asociacion control--actor: {nm} (debe pasar por una boundary)')
             elif par == {'entity', 'actor'}:
                 prob.append(f'Asociacion entity--actor: {nm}')
-    avisos.extend(_consistencia_casos_de_uso(doc, kinds))
+            # flecha en los dos extremos: la navegacion de robustez va en un solo sentido; el control abre pantallas
+            # y les regresa datos sin necesitar la flecha de regreso (en las secuencias eso no se marca)
+            if par & {'boundary', 'control'} and _navegable(o['end1']) and _navegable(o['end2']):
+                avisos.append(f'Asociacion con flecha en los dos sentidos: {nm}; en robustez la flecha va solo en el '
+                              'sentido en que se navega (actor -> boundary -> control -> entity). Que el control '
+                              'muestre una pantalla o le regrese datos no necesita la flecha de regreso')
+    avisos.extend(_consistencia_casos_de_uso(doc, clases_analisis))
     # estereotipos como texto (StarUML dibuja una caja tachada) y una sola notacion (iconos) para robustez
     for o in doc.ids.values():
         if o and o['_type'] == 'UMLClass' and isinstance(o.get('stereotype'), str) and o['stereotype'] in ('boundary', 'control', 'entity'):
@@ -792,6 +963,7 @@ def reglas_oose(doc, metodos='ninguno'):
                 if x[1] < y[3] and y[1] < x[3] and x[2] < y[4] and y[2] < x[4]:
                     avisos.append(f'{dg.get("name")}: cajas encimadas {x[0]} / {y[0]}')
     # secuencias
+    fragmentos_vistos = set()
     for dg in doc.diagrams():
         if dg['_type'] != 'UMLSequenceDiagram' or not dg.get('ownedViews'):
             continue
@@ -807,7 +979,19 @@ def reglas_oose(doc, metodos='ninguno'):
             role = doc.ids.get(l.get('represent', {}).get('$ref')) if l.get('represent') else None
             t = role.get('type', {}).get('$ref') if role and isinstance(role.get('type'), dict) else None
             tipo_ll[l['_id']] = t
-        for n, m in enumerate(msgs if secuencia_de_analisis(doc, dg) else [], 1):
+        analisis = secuencia_de_analisis(doc, dg)
+        # en analisis cada secuencia es un solo camino: el flujo basico es el camino feliz y cada flujo alterno va en
+        # su diagrama desde donde se desvia; alt, opt, break... reparten caminos en un diagrama. El loop si se usa
+        for f in (fragmentos_combinados(it) if analisis and it['_id'] not in fragmentos_vistos else []):
+            if f.get('interactionOperator') != 'loop':
+                guardas = [o.get('guard') for o in f.get('operands') or [] if isinstance(o, dict) and o.get('guard')]
+                prob.append(f'{dg.get("name")}: fragmento {f.get("interactionOperator") or "(sin operador)"} '
+                            f'"{f.get("name") or ""}"' + (f' [{"] [".join(guardas)}]' if guardas else '') +
+                            '; una secuencia de analisis muestra un solo camino (el flujo basico es el camino feliz y '
+                            'cada flujo alterno va en su propio diagrama, desde el paso donde se desvia): solo se usa '
+                            'loop. Lo que cambia segun una condicion se explica con una nota')
+        fragmentos_vistos.add(it['_id'])
+        for n, m in enumerate(msgs if analisis else [], 1):
             s, t = tipo_ll.get(m['source']['$ref']), tipo_ll.get(m['target']['$ref'])
             ks, kt = kinds.get(s, '?'), kinds.get(t, '?')
             rep = m.get('messageSort') == 'reply'
@@ -843,12 +1027,21 @@ def reglas_oose(doc, metodos='ninguno'):
                 m = doc.ids.get(v['model']['$ref'])
                 if act and m and act[0].get('visible', True) is not False:
                     acts.setdefault(m['target']['$ref'], []).append((act[0]['top'], act[0]['top'] + act[0]['height']))
+        # quien empieza la interaccion (el control de una secuencia de diseno, como en el actor del analisis) llama
+        # sin activacion mientras nadie le haya hecho una llamada: StarUML solo pone activaciones a quien las recibe
+        inicia, llamados = set(), set()
+        for m in msgs:
+            if m.get('messageSort') != 'reply':
+                if m['source']['$ref'] not in llamados:
+                    inicia.add(m['_id'])
+                if m['target']['$ref'] != m['source']['$ref']:  # un auto-mensaje no le da una llamada que atender
+                    llamados.add(m['target']['$ref'])
         fuera = 0
         for v in dg['ownedViews']:
             if v['_type'] != 'UMLSeqMessageView':
                 continue
             m = doc.ids.get(v['model']['$ref'])
-            if not m or m.get('messageSort') == 'reply':
+            if not m or m.get('messageSort') == 'reply' or m['_id'] in inicia:
                 continue
             src = m['source']['$ref']
             if kinds.get(tipo_ll.get(src)) == 'actor':
@@ -1620,6 +1813,10 @@ def vista_nueva(doc, dg, el, x, y, ancho=None, alto=None):
     lab = _name_label(nv)
     if lab:
         lab['text'] = nombre
+    # una plantilla que esconde la firma dejaria las operaciones de el sin lo que reciben (buscar() en vez de
+    # buscar(estado, nombre)): si alguna recibe datos, la vista muestra la firma
+    if nv.get('showOperationSignature') is False and any(_con_parametros(op) for op in el.get('operations') or []):
+        nv.pop('showOperationSignature')
     # los atributos se ven en todo lo que no sea actor, boundary o control (aunque la plantilla los ocultara)
     muestra_attrs = el['_type'] != 'UMLActor' and k not in ('boundary', 'control')
     if muestra_attrs and el.get('attributes'):
